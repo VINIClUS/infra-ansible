@@ -102,7 +102,7 @@
       - proxmox_lxc_policy_config.json.data.unprivileged | int == 1
       - >-
         proxmox_lxc_policy_config.json.data.digest is
-        match('^[0-9a-f]{64}$')
+        match('^[0-9a-f]{40}$')
     fail_msg: >-
       Existing LXC hostname, unprivileged mode, or configuration digest does
       not match the reviewed policy.
@@ -170,7 +170,7 @@
       - proxmox_lxc_policy_postflight.json.data.protection | bool == proxmox_lxc_policy_protection | bool
       - >-
         proxmox_lxc_policy_postflight.json.data.digest is
-        match('^[0-9a-f]{64}$')
+        match('^[0-9a-f]{40}$')
     fail_msg: "Existing LXC policy readback did not converge exactly."
 
 - name: Record redacted existing-LXC policy summary

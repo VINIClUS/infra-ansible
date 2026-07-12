@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 import yaml
@@ -43,6 +44,9 @@ def test_policy_reads_and_validates_exact_existing_lxc_identity_and_digest():
     config = task_named("Prove current LXC configuration and digest")[
         "ansible.builtin.assert"
     ]["that"]
+    readback = task_named("Prove final existing-LXC policy")[
+        "ansible.builtin.assert"
+    ]["that"]
 
     for check in (
         "proxmox_lxc_policy_identity | length == 1",
@@ -53,7 +57,24 @@ def test_policy_reads_and_validates_exact_existing_lxc_identity_and_digest():
         assert check in identity
     assert "proxmox_lxc_policy_config.json.data.hostname == proxmox_lxc_policy_hostname" in config
     assert "proxmox_lxc_policy_config.json.data.unprivileged | int == 1" in config
-    assert any("digest" in check and "^[0-9a-f]{64}$" in check for check in config)
+    for assertions in (config, readback):
+        assert any(
+            "digest" in check and "^[0-9a-f]{40}$" in check
+            for check in assertions
+        )
+
+
+def test_policy_digest_is_exactly_40_lowercase_hex_characters():
+    digest_pattern = re.compile(r"^[0-9a-f]{40}$")
+
+    assert digest_pattern.fullmatch("0123456789abcdef" * 2 + "01234567")
+    for rejected in (
+        "a" * 39,
+        "a" * 41,
+        "A" * 40,
+        "g" * 40,
+    ):
+        assert digest_pattern.fullmatch(rejected) is None
 
 
 def test_policy_put_is_digest_guarded_and_can_change_only_onboot_and_protection():

@@ -3,7 +3,8 @@
 Reconciles only `onboot` and `protection` on one existing, exact,
 unprivileged LXC. The role is disabled by default. It first reads the cluster
 resource identity and the CT configuration, validates VMID, node, type,
-hostname, unprivileged mode, and the current 64-character configuration digest,
+hostname, unprivileged mode, and the current 40-character lowercase SHA-1
+configuration digest,
 then sends a digest-guarded `PUT` containing only `digest`, `onboot`, and
 `protection`. A final GET must prove convergence.
 
