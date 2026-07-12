@@ -69,6 +69,25 @@ The first implementation layer is intentionally read-only by default. Playbooks
 that can change real infrastructure must require explicit inventory variables,
 `--limit`, and a narrow tag.
 
+## Existing LXC policy and capacity boundary
+
+`proxmox_lxc_policy` is not a lifecycle role. It selects one existing resource,
+proves exact VMID, node, LXC type, hostname, and unprivileged mode, then reads
+the current configuration digest. Its only possible mutation is one
+digest-guarded configuration PUT whose body contains `digest`, `onboot`, and
+`protection`; a fresh GET proves the result. Creation, deletion, movement,
+start, stop, and recreation remain outside this role.
+
+`proxmox_storage_capacity` is a separate GET-only boundary. It reads `rpool`
+status, emits a bounded summary, warns at 85%, and fails at 90%. Raw capacity
+responses and credentials never enter its summary. Both roles are disabled by
+default and run locally with an exact limit and a single dedicated tag.
+
+The Authentik OAuth blueprint is infrastructure-owned and version-reviewed in
+the Authentik role. It renders only inventory-approved strict redirect URIs;
+client credentials and the user password hash remain `!Env` references. The
+service and blueprint inventory gates both remain disabled by default.
+
 ## Persistent Proxmox backup storage
 
 The `proxmox_backup_storage` role owns the host-side persistence boundary for

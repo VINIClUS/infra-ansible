@@ -114,3 +114,23 @@ storage unavailable instead of allowing backup payloads to fall through to the
 root filesystem. The role has no remove, unmount, manual prune, or direct
 `storage.cfg` edit path. After host-side validation, hand off to the broker's
 GET-only `recovery-preflight`; backup and restore approvals remain separate.
+
+## Existing LXC policy and capacity
+
+Existing-LXC policy requires a current Proxmox configuration digest and may
+change only `onboot` and `protection`. Identity mismatches or a stale digest
+fail closed. The role has no create, clone, delete, move, start, stop, or
+recreate path. The example CT 401 catalog is inert until its separate inventory
+gate is explicitly enabled.
+
+The `rpool` capacity gate performs only an authenticated GET. It warns at 85%
+and fails at 90%, but never prunes, resizes, migrates, or otherwise changes
+storage. Its summary excludes credentials, the raw response, API host, and byte
+counts. Run both dedicated playbooks with `--limit localhost` and only their
+exact role tag.
+
+The infrastructure-owned Authentik blueprint accepts only the explicitly
+reviewed redirect list and renders every redirect with strict matching. Do not
+guess a client callback or add a ChatGPT redirect without first obtaining and
+reviewing the exact value reported by that client. Blueprint secrets remain
+`!Env` references; both service and blueprint gates are disabled by default.

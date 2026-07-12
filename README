@@ -73,3 +73,17 @@ A ordem operacional e:
 Use sempre um `--limit` exato nos plays de servico e apenas a tag declarada no
 playbook dedicado. O role DNS nao remove nem sobrescreve conflitos, e o role de
 edge valida SANs e `nginx -t` antes de recarregar Nginx.
+
+## Politica de LXC existente e capacidade
+
+`playbooks/proxmox-lxc-policy.yml` reconcilia somente `onboot` e `protection`
+em LXCs existentes depois de validar VMID, node, hostname, tipo,
+`unprivileged=1` e o digest atual. O PUT leva o digest lido e somente os dois
+campos aprovados; nao ha caminho de criacao, remocao, start, stop ou recriacao.
+O catalogo de exemplo registra a politica desejada do CT 401, mas sua ativacao
+permanece desabilitada.
+
+`playbooks/proxmox-storage-capacity.yml` faz apenas GET do status de `rpool`,
+avisa em 85% e falha em 90%. O resumo omite resposta bruta, contagens de bytes,
+host da API e credenciais. Ambos os plays exigem `--limit localhost` e somente
+a tag homonima.

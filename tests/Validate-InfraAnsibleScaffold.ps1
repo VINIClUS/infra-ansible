@@ -42,6 +42,8 @@ $requiredPaths = @(
     "playbooks\proxmox-template-preflight.yml",
     "playbooks\proxmox-backup-storage.yml",
     "playbooks\provision-ansible-controller.yml",
+    "playbooks\proxmox-lxc-policy.yml",
+    "playbooks\proxmox-storage-capacity.yml",
     "playbooks\publish-validation-report.yml",
     "playbooks\bootstrap-esus-pec.yml",
     "playbooks\bootstrap-sus-siha.yml",
@@ -64,6 +66,12 @@ $requiredPaths = @(
     "roles\proxmox_lxc_guest\defaults\main.yml",
     "roles\proxmox_lxc_guest\tasks\main.yml",
     "roles\proxmox_lxc_guest\README.md",
+    "roles\proxmox_lxc_policy\defaults\main.yml",
+    "roles\proxmox_lxc_policy\tasks\main.yml",
+    "roles\proxmox_lxc_policy\README.md",
+    "roles\proxmox_storage_capacity\defaults\main.yml",
+    "roles\proxmox_storage_capacity\tasks\main.yml",
+    "roles\proxmox_storage_capacity\README.md",
     "tools\ansible\Invoke-InfisicalAnsible.ps1",
     "tools\ansible\infisical_ansible.py"
 )
@@ -124,6 +132,8 @@ Assert-FileContains -RelativePath "requirements.yml" -Pattern "community\.proxmo
 Assert-FileContains -RelativePath "roles\proxmox_lxc_guest\defaults\main.yml" -Pattern "proxmox_lxc_guest_enabled:\s+false"
 Assert-FileContains -RelativePath "roles\proxmox_lxc_guest\tasks\main.yml" -Pattern "community\.proxmox\.proxmox"
 Assert-FileContains -RelativePath "playbooks\provision-ansible-controller.yml" -Pattern "ansible_controller_bootstrap"
+Assert-FileContains -RelativePath "roles\proxmox_lxc_policy\tasks\main.yml" -Pattern "digest"
+Assert-FileContains -RelativePath "roles\proxmox_storage_capacity\tasks\main.yml" -Pattern "method:\s+GET"
 Assert-FileContains -RelativePath "requirements.yml" -Pattern "community\.postgresql"
 Assert-FileContains -RelativePath "tools\ansible\Dockerfile" -Pattern 'proxmoxer>=2\.3'
 Assert-FileContains -RelativePath "tools\ansible\Dockerfile" -Pattern "psycopg"

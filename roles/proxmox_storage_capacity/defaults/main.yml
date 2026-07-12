@@ -1,0 +1,14 @@
+---
+proxmox_storage_capacity_enabled: false
+proxmox_storage_capacity_api_host: "{{ lookup('ansible.builtin.env', 'PVE_HOST') }}"
+proxmox_storage_capacity_api_port: 443
+proxmox_storage_capacity_api_token_id: >-
+  {{ lookup('ansible.builtin.env', 'PVE_TOKEN_ID') }}
+proxmox_storage_capacity_api_token_secret: >-
+  {{ lookup('ansible.builtin.env', 'PVE_TOKEN_SECRET') }}
+proxmox_storage_capacity_validate_certs: true
+
+proxmox_storage_capacity_node: pve-01
+proxmox_storage_capacity_storage: rpool
+proxmox_storage_capacity_warning_percent: 85
+proxmox_storage_capacity_critical_percent: 90

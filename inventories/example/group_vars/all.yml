@@ -41,3 +41,20 @@ cloudflare_dns_record_enabled: false
 cloudflare_dns_record_account_id: ""
 cloudflare_dns_record_zone_id: ""
 cloudflare_dns_record_target_ipv4: ""
+
+# Existing CT policy is cataloged but never activated by this public example.
+proxmox_lxc_policy_catalog_enabled: false
+proxmox_lxc_policy_catalog:
+  - vmid: 401
+    node: pve-01
+    hostname: authentik
+    type: lxc
+    unprivileged: true
+    onboot: true
+    protection: true
+proxmox_storage_capacity_enabled: false
+
+# Authentik service and reviewed blueprint require separate explicit gates.
+authentik_service_enabled: false
+authentik_service_blueprint_enabled: false
+authentik_service_redirect_uris: []

@@ -20,7 +20,7 @@
       - ansible_play_hosts_all | length == 1
       - ansible_play_hosts_all[0] == inventory_hostname
       - ansible_run_tags | list | sort == ['authentik_service']
-      - authentik_service_blueprint_contract_verified | bool
+      - authentik_service_blueprint_enabled | bool
       - authentik_service_ingress_allowlist_enabled is boolean
       - >-
         authentik_service_private_address == '127.0.0.1' or
@@ -36,28 +36,30 @@
       - authentik_service_application_slug == 'proxmox-mcp'
       - authentik_service_redirect_uris | length > 0
       - >-
+        authentik_service_redirect_uris | unique | list | length ==
+        authentik_service_redirect_uris | length
+      - >-
         authentik_service_redirect_uris |
         reject(
           'match',
           '^(?:https://[^*\s]+|http://127\.0\.0\.1:31890/callback)$'
         ) | list | length == 0
-      - authentik_service_blueprint_src | length > 0
-      - authentik_service_blueprint_sha256 is match('^[0-9a-f]{64}$')
     fail_msg: >-
       Authentik deployment requires Debian, LXC, loopback or an allowlisted
       private bind, one exact --limit host, only the authentik_service tag,
-      and a separately verified blueprint.
+      and the disabled-by-default infrastructure blueprint gate enabled.
 
-- name: Read the separately reviewed blueprint contract
+- name: Render the infrastructure-owned blueprint contract for validation
   ansible.builtin.set_fact:
     authentik_service_blueprint_content: >-
-      {{ lookup('ansible.builtin.file', authentik_service_blueprint_src) }}
+      {{ lookup('ansible.builtin.template',
+                'proxmox-mcp-blueprint.yaml.j2') }}
   no_log: true
 
-- name: Validate the reviewed blueprint contract without exposing it
+- name: Validate the infrastructure-owned blueprint render without exposing it
   ansible.builtin.assert:
     that:
-      - "authentik_service_blueprint_content | hash('sha256') == authentik_service_blueprint_sha256"
+      - "authentik_service_blueprint_content | length > 0"
       - "'authentik_providers_oauth2.oauth2provider' in authentik_service_blueprint_content"
       - "'authentik_core.application' in authentik_service_blueprint_content"
       - "'authentik_core.user' in authentik_service_blueprint_content"
@@ -74,10 +76,9 @@
       - "'!Env AUTHENTIK_MCP_CLIENT_ID' in authentik_service_blueprint_content"
       - "'!Env AUTHENTIK_MCP_CLIENT_SECRET' in authentik_service_blueprint_content"
       - "'!Env AUTHENTIK_VINICIUS_PASSWORD_HASH' in authentik_service_blueprint_content"
-      - "authentik_service_redirect_uris | difference(authentik_service_blueprint_content.split()) | length == 0"
     fail_msg: >-
-      The blueprint does not match its reviewed SHA-256 or the fail-closed
-      proxmox-mcp semantic contract.
+      The infrastructure-owned blueprint did not render the reviewed,
+      fail-closed proxmox-mcp semantic contract.
   no_log: true
 
 - name: Check whether initial bootstrap already completed
@@ -150,8 +151,8 @@
       mode: "0700"
 
 - name: Install the reviewed custom Authentik blueprint
-  ansible.builtin.copy:
-    content: "{{ authentik_service_blueprint_content }}"
+  ansible.builtin.template:
+    src: proxmox-mcp-blueprint.yaml.j2
     dest: "{{ authentik_service_root }}/custom-blueprints/proxmox-mcp.yaml"
     owner: root
     group: root
