@@ -1,0 +1,74 @@
+# Authentik service role
+
+This disabled-by-default role reconciles Authentik 2026.5.4 and PostgreSQL
+16-alpine on one Debian LXC. It accepts only one exact inventory host through
+`--limit` and only the `authentik_service` tag. Port 9000 binds only to the
+RFC1918 address supplied by `authentik_service_private_address`; port 9443 is
+not exposed. No container receives the Docker socket, no outpost is enabled,
+and no backup path is mounted.
+
+The image references include an amd64 registry digest. Re-check them before a
+planned upgrade with `docker manifest inspect --verbose` and compare the amd64
+descriptor with `authentik_service_image` and
+`authentik_service_postgres_image`.
+
+## Required invocation and variables
+
+Set `authentik_service_enabled: true`, the private address, the external HTTPS
+`authentik_service_public_url`, and one or more exact HTTPS
+`authentik_service_redirect_uris`. Run only:
+
+```text
+ansible-playbook -i <inventory> playbooks/authentik-service.yml \
+  --limit <one-exact-host> --tags authentik_service
+```
+
+The controller environment must contain only these role inputs:
+
+- `PG_PASS`
+- `AUTHENTIK_SECRET_KEY`
+- `AUTHENTIK_BOOTSTRAP_PASSWORD_HASH`
+- `AUTHENTIK_BOOTSTRAP_TOKEN`
+- `AUTHENTIK_MCP_CLIENT_ID`
+- `AUTHENTIK_MCP_CLIENT_SECRET`
+- `AUTHENTIK_VINICIUS_PASSWORD_HASH`
+
+The role writes them to a root-owned `0600` dotenv file with `no_log`. The two
+`AUTHENTIK_BOOTSTRAP_*` variables are read and materialized only while the
+bootstrap marker does not exist. The marker is created only after the local
+ready check and OIDC discovery validation succeed.
+
+## Fail-closed blueprint contract
+
+Authentik's 2026.5 schema documents the models and `!Env`, but does not expose
+a provider attribute that proves enforcement of PKCE S256. Consequently this
+role does not invent one. Supply a separately exported and reviewed blueprint,
+set its exact `authentik_service_blueprint_sha256`, and set
+`authentik_service_blueprint_contract_verified: true` only after review.
+Otherwise the fail-closed contract stops deployment.
+
+The reviewed idempotent (`state: present`) blueprint must contain:
+
+- `authentik_providers_oauth2.oauth2provider` with `client_type: confidential`,
+  application slug `proxmox-mcp`, and every redirect with
+  `matching_mode: strict`;
+- `authentik_core.application`, `authentik_core.user` named `vinicius`,
+  `authentik_core.group` named `proxmox-mcp-users`, and membership between
+  them;
+- scopes `proxmox.read`, `proxmox.plan`, and `proxmox.dry_run`, with audience
+  `https://mcp.proxmox.vinisantana.com/mcp`;
+- `!Env AUTHENTIK_MCP_CLIENT_ID`,
+  `!Env AUTHENTIK_MCP_CLIENT_SECRET`, and
+  `!Env AUTHENTIK_VINICIUS_PASSWORD_HASH`, never rendered values;
+- an independently verified client contract that always uses PKCE S256.
+
+The role mounts the reviewed file read-only at
+`/blueprints/custom/proxmox-mcp.yaml`. It validates discovery returns issuer
+`<public-url>/application/o/proxmox-mcp/` and JWKS
+`<public-url>/application/o/proxmox-mcp/jwks/`.
+
+Bootstrap-token revocation is intentionally manual. A safe automated delete
+cannot be proven from the documentation without first resolving the token's
+object identity using a read-only request. Validate it read-only, then revoke
+the exact token in a separately reviewed operation; this role never deletes
+tokens or Authentik data automatically.

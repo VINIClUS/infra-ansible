@@ -1,0 +1,66 @@
+---
+services:
+  postgres:
+    image: "{{ authentik_service_postgres_image }}"
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: authentik
+      POSTGRES_USER: authentik
+      POSTGRES_PASSWORD: "${PG_PASS}"
+    volumes:
+      - "{{ authentik_service_root }}/postgresql:/var/lib/postgresql/data"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -d authentik -U authentik"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  server:
+    image: "{{ authentik_service_image }}"
+    restart: unless-stopped
+    command: server
+    environment:
+      AUTHENTIK_POSTGRESQL__HOST: postgres
+      AUTHENTIK_POSTGRESQL__NAME: authentik
+      AUTHENTIK_POSTGRESQL__USER: authentik
+      AUTHENTIK_POSTGRESQL__PASSWORD: "${PG_PASS}"
+      AUTHENTIK_SECRET_KEY: "${AUTHENTIK_SECRET_KEY}"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "{{ authentik_service_private_address }}:9000:9000"
+    volumes:
+      - "{{ authentik_service_root }}/media:/media"
+    healthcheck:
+      test: ["CMD", "ak", "healthcheck"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  worker:
+    image: "{{ authentik_service_image }}"
+    restart: unless-stopped
+    command: worker
+    env_file:
+      - .env
+    environment:
+      AUTHENTIK_POSTGRESQL__HOST: postgres
+      AUTHENTIK_POSTGRESQL__NAME: authentik
+      AUTHENTIK_POSTGRESQL__USER: authentik
+      AUTHENTIK_POSTGRESQL__PASSWORD: "${PG_PASS}"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - "{{ authentik_service_root }}/media:/media"
+      - >-
+        {{ authentik_service_root }}/custom-blueprints/proxmox-mcp.yaml:/blueprints/custom/proxmox-mcp.yaml:ro
+    healthcheck:
+      test: ["CMD", "ak", "healthcheck"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s

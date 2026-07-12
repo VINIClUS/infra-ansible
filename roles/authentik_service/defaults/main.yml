@@ -13,4 +13,31 @@ authentik_service_listen_port: 9000
 authentik_service_root: /opt/authentik
 authentik_service_config_path: /etc/authentik
 authentik_service_blueprint_contract_verified: false
+authentik_service_blueprint_src: ""
+authentik_service_blueprint_sha256: ""
+authentik_service_bootstrap_marker: /var/lib/authentik-service/bootstrap-complete
 
+authentik_service_public_url: ""
+authentik_service_application_slug: proxmox-mcp
+authentik_service_oidc_issuer: >-
+  {{ authentik_service_public_url }}/application/o/proxmox-mcp/
+authentik_service_oidc_jwks_url: >-
+  {{ authentik_service_public_url }}/application/o/proxmox-mcp/jwks/
+authentik_service_oidc_discovery_url: >-
+  http://{{ authentik_service_private_address }}:9000/application/o/proxmox-mcp/.well-known/openid-configuration
+authentik_service_redirect_uris: []
+
+authentik_service_packages:
+  - docker.io
+  - docker-compose
+
+authentik_service_required_env_names:
+  - PG_PASS
+  - AUTHENTIK_SECRET_KEY
+  - AUTHENTIK_MCP_CLIENT_ID
+  - AUTHENTIK_MCP_CLIENT_SECRET
+  - AUTHENTIK_VINICIUS_PASSWORD_HASH
+
+authentik_service_bootstrap_env_names:
+  - AUTHENTIK_BOOTSTRAP_PASSWORD_HASH
+  - AUTHENTIK_BOOTSTRAP_TOKEN

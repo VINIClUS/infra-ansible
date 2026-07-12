@@ -20,7 +20,192 @@
       - ansible_play_hosts_all[0] == inventory_hostname
       - ansible_run_tags | list | sort == ['authentik_service']
       - authentik_service_blueprint_contract_verified | bool
+      - >-
+        authentik_service_private_address is match(
+          '^(10\.(?:[0-9]{1,3}\.){2}[0-9]{1,3}|192\.168\.(?:[0-9]{1,3}\.)[0-9]{1,3}|172\.(?:1[6-9]|2[0-9]|3[01])\.(?:[0-9]{1,3}\.)[0-9]{1,3})$'
+        )
+      - authentik_service_listen_port | int == 9000
+      - authentik_service_public_url is match('^https://[^/*\s]+$')
+      - authentik_service_application_slug == 'proxmox-mcp'
+      - authentik_service_redirect_uris | length > 0
+      - >-
+        authentik_service_redirect_uris |
+        reject('match', '^https://[^*\s]+$') | list | length == 0
+      - authentik_service_blueprint_src | length > 0
+      - authentik_service_blueprint_sha256 is match('^[0-9a-f]{64}$')
     fail_msg: >-
       Authentik deployment requires Debian, LXC, one exact --limit host,
       only the authentik_service tag, and a separately verified blueprint.
 
+- name: Read the separately reviewed blueprint contract
+  ansible.builtin.set_fact:
+    authentik_service_blueprint_content: >-
+      {{ lookup('ansible.builtin.file', authentik_service_blueprint_src) }}
+  no_log: true
+
+- name: Validate the reviewed blueprint contract without exposing it
+  ansible.builtin.assert:
+    that:
+      - "authentik_service_blueprint_content | hash('sha256') == authentik_service_blueprint_sha256"
+      - "'authentik_providers_oauth2.oauth2provider' in authentik_service_blueprint_content"
+      - "'authentik_core.application' in authentik_service_blueprint_content"
+      - "'authentik_core.user' in authentik_service_blueprint_content"
+      - "'authentik_core.group' in authentik_service_blueprint_content"
+      - "'slug: proxmox-mcp' in authentik_service_blueprint_content"
+      - "'client_type: confidential' in authentik_service_blueprint_content"
+      - "'matching_mode: strict' in authentik_service_blueprint_content"
+      - "'proxmox-mcp-users' in authentik_service_blueprint_content"
+      - "'username: vinicius' in authentik_service_blueprint_content"
+      - "'proxmox.read' in authentik_service_blueprint_content"
+      - "'proxmox.plan' in authentik_service_blueprint_content"
+      - "'proxmox.dry_run' in authentik_service_blueprint_content"
+      - "'https://mcp.proxmox.vinisantana.com/mcp' in authentik_service_blueprint_content"
+      - "'!Env AUTHENTIK_MCP_CLIENT_ID' in authentik_service_blueprint_content"
+      - "'!Env AUTHENTIK_MCP_CLIENT_SECRET' in authentik_service_blueprint_content"
+      - "'!Env AUTHENTIK_VINICIUS_PASSWORD_HASH' in authentik_service_blueprint_content"
+      - "authentik_service_redirect_uris | difference(authentik_service_blueprint_content.split()) | length == 0"
+    fail_msg: >-
+      The blueprint does not match its reviewed SHA-256 or the fail-closed
+      proxmox-mcp semantic contract.
+  no_log: true
+
+- name: Check whether initial bootstrap already completed
+  ansible.builtin.stat:
+    path: "{{ authentik_service_bootstrap_marker }}"
+  register: authentik_service_bootstrap_marker_stat
+
+- name: Select active environment names for this reconciliation
+  ansible.builtin.set_fact:
+    authentik_service_bootstrap_pending: >-
+      {{ not authentik_service_bootstrap_marker_stat.stat.exists }}
+    authentik_service_active_env_names: >-
+      {{ authentik_service_required_env_names +
+         (authentik_service_bootstrap_env_names
+          if not authentik_service_bootstrap_marker_stat.stat.exists else []) }}
+
+- name: Read allowlisted Authentik values from the controller environment
+  ansible.builtin.set_fact:
+    authentik_service_runtime_environment: >-
+      {{ authentik_service_runtime_environment | default({}) |
+         combine({item: lookup('ansible.builtin.env', item)}) }}
+  loop: "{{ authentik_service_active_env_names }}"
+  no_log: true
+
+- name: Validate allowlisted Authentik values without logging them
+  ansible.builtin.assert:
+    that:
+      - >-
+        authentik_service_runtime_environment.values() |
+        reject('equalto', '') | list | length ==
+        authentik_service_active_env_names | length
+      - >-
+        authentik_service_runtime_environment.values() |
+        select('search', "[\r\n']") | list | length == 0
+    fail_msg: >-
+      Required Authentik environment values are missing or contain unsafe
+      dotenv characters.
+  no_log: true
+
+- name: Install only the declared Authentik runtime packages
+  ansible.builtin.apt:
+    name: "{{ authentik_service_packages }}"
+    state: present
+    update_cache: true
+
+- name: Create persistent Authentik directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - path: "{{ authentik_service_root }}"
+      mode: "0755"
+    - path: "{{ authentik_service_root }}/postgresql"
+      mode: "0700"
+    - path: "{{ authentik_service_root }}/media"
+      mode: "0750"
+    - path: "{{ authentik_service_root }}/custom-blueprints"
+      mode: "0700"
+    - path: "{{ authentik_service_config_path }}"
+      mode: "0700"
+    - path: "{{ authentik_service_bootstrap_marker | dirname }}"
+      mode: "0700"
+
+- name: Install the reviewed custom Authentik blueprint
+  ansible.builtin.copy:
+    content: "{{ authentik_service_blueprint_content }}"
+    dest: "{{ authentik_service_root }}/custom-blueprints/proxmox-mcp.yaml"
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+
+- name: Materialize the allowlisted Authentik environment
+  ansible.builtin.template:
+    src: authentik.env.j2
+    dest: "{{ authentik_service_config_path }}/.env"
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+
+- name: Materialize the pinned Authentik Compose project
+  ansible.builtin.template:
+    src: compose.yml.j2
+    dest: "{{ authentik_service_config_path }}/compose.yml"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Reconcile the pinned Authentik Compose project
+  community.docker.docker_compose_v2:
+    project_src: "{{ authentik_service_config_path }}"
+    project_name: authentik
+    files:
+      - compose.yml
+    state: present
+    pull: always
+    wait: true
+    wait_timeout: 300
+
+- name: Confirm the private Authentik readiness endpoint
+  ansible.builtin.uri:
+    url: >-
+      http://{{ authentik_service_private_address }}:{{ authentik_service_listen_port }}/-/health/ready/
+    method: GET
+    status_code: 200
+    return_content: false
+  register: authentik_service_health
+  retries: 30
+  delay: 5
+  until: authentik_service_health.status == 200
+
+- name: Read application-specific OpenID discovery locally
+  ansible.builtin.uri:
+    url: "{{ authentik_service_oidc_discovery_url }}"
+    method: GET
+    status_code: 200
+    return_content: true
+  register: authentik_service_oidc_discovery
+  retries: 30
+  delay: 5
+  until: authentik_service_oidc_discovery.status == 200
+
+- name: Validate application-specific issuer and JWKS paths
+  ansible.builtin.assert:
+    that:
+      - authentik_service_oidc_discovery.json.issuer == authentik_service_oidc_issuer
+      - authentik_service_oidc_discovery.json.jwks_uri == authentik_service_oidc_jwks_url
+    fail_msg: "Authentik discovery did not return the required proxmox-mcp paths."
+
+- name: Record bootstrap completion only after local validation
+  ansible.builtin.file:
+    path: "{{ authentik_service_bootstrap_marker }}"
+    state: touch
+    owner: root
+    group: root
+    mode: "0600"
+    modification_time: preserve
+    access_time: preserve
