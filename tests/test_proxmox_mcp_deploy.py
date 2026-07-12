@@ -80,6 +80,7 @@ def test_playbook_command_is_fixed_and_contains_no_secrets():
     assert command[command.index("--limit") + 1] == "proxmox-mcp-lxc"
     assert command[command.index("--tags") + 1] == "proxmox_mcp_service"
     assert f"proxmox_mcp_service_repo_ref={SHA}" in command
+    assert "proxmox_mcp_service_release_source=infra_image" in command
     assert (
         "proxmox_mcp_service_image="
         "ghcr.io/viniclus/proxmox-mcp-broker@" + DIGEST

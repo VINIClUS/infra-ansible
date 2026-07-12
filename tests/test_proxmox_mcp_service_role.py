@@ -105,7 +105,7 @@ def test_private_bind_requires_allowlisting_and_production_image_requires_digest
     assert "build: always" in tasks
     assert tasks.index("Install only the declared Proxmox MCP runtime packages") < tasks.index(
         "Activate the Docker ingress allowlist before publishing MCP"
-    ) < tasks.index("Build and reconcile the Proxmox MCP Compose project")
+    ) < tasks.index("Activate the infrastructure-owned production Compose project")
 
 
 def test_private_image_is_bound_to_commit_tag_digest_and_oci_revision():
@@ -126,7 +126,7 @@ def test_private_image_is_bound_to_commit_tag_digest_and_oci_revision():
     assert "proxmox_mcp_service_tag_image.Id ==\n            proxmox_mcp_service_digest_image.Id" in tasks
     assert tasks.index("Authenticate only for the private MCP image pull") < tasks.index(
         "Pull the immutable commit tag"
-    ) < tasks.index("Build and reconcile the Proxmox MCP Compose project") < tasks.index(
+    ) < tasks.index("Activate the infrastructure-owned production Compose project") < tasks.index(
         "Remove private registry authentication"
     )
     registry_section = tasks.split(
@@ -134,6 +134,59 @@ def test_private_image_is_bound_to_commit_tag_digest_and_oci_revision():
     )[1]
     assert "always:" in registry_section
     assert "no_log: true" in registry_section
+
+
+def test_production_compose_is_infrastructure_owned_and_hardened():
+    defaults = read("roles/proxmox_mcp_service/defaults/main.yml")
+    tasks = read("roles/proxmox_mcp_service/tasks/main.yml")
+    compose = read("roles/proxmox_mcp_service/templates/compose.production.yml.j2")
+    systemd = read("roles/proxmox_mcp_service/templates/proxmox-mcp.service.j2")
+
+    assert "['git', 'controller_archive', 'infra_image']" in tasks
+    assert "proxmox_mcp_service_release_source == 'infra_image'" in tasks
+    assert "when: proxmox_mcp_service_environment != 'production'" in tasks
+    assert "src: compose.production.yml.j2" in tasks
+    assert "dest: \"{{ proxmox_mcp_service_config_path }}/compose.production.yml\"" in tasks
+    assert tasks.index("Bind the commit tag digest and OCI revision") < tasks.index(
+        "Activate the infrastructure-owned production Compose project"
+    )
+    assert tasks.index("Activate the infrastructure-owned production Compose project") < tasks.index(
+        "Confirm the loopback health endpoint"
+    )
+    assert "compose.production.yml" in systemd
+    assert "compose.mcp.yml" in systemd
+
+    assert "services:" in compose
+    assert compose.count("  proxmox-mcp:") == 1
+    assert "image: \"{{ proxmox_mcp_service_image }}\"" in compose
+    assert "{{ proxmox_mcp_service_listen_address }}:3100:3100" in compose
+    assert "proxmox_mcp_data:/var/lib/proxmox-mcp" in compose
+    assert "{{ proxmox_mcp_service_config_path }}/proxmox-mcp.pub" in compose
+    assert "/run/secrets/proxmox-mcp.pub" in compose
+    assert "read_only: true" in compose
+    assert "cap_drop:" in compose and "- ALL" in compose
+    assert "no-new-privileges:true" in compose
+    assert "tmpfs:" in compose
+    assert "healthcheck:" in compose
+    for forbidden in (
+        "privileged:",
+        "devices:",
+        "/var/run/docker.sock",
+        "network_mode: host",
+        "pid: host",
+    ):
+        assert forbidden not in compose
+    assert "proxmox_mcp_service_registry_config_dir: /run/proxmox-mcp-registry" in defaults
+
+
+def test_production_requires_exact_registry_runtime_and_private_bind_contracts():
+    tasks = read("roles/proxmox_mcp_service/tasks/main.yml")
+    assert "proxmox_mcp_service_registry_config_dir ==\n        '/run/proxmox-mcp-registry'" in tasks
+    assert "proxmox_mcp_service_environment != 'production' or" in tasks
+    assert "match('^192\\.168\\.(?:[0-9]{1,3}\\.)[0-9]{1,3}$')" in tasks
+    assert tasks.index("Validate narrow Proxmox MCP deployment contract") < tasks.index(
+        "Remove the temporary registry configuration"
+    )
 
 
 def test_playbook_applies_allowlist_before_the_mcp_service_with_one_narrow_tag():

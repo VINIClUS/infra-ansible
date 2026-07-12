@@ -7,9 +7,15 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
+{% if proxmox_mcp_service_environment == 'production' %}
+WorkingDirectory={{ proxmox_mcp_service_config_path }}
+ExecStart=/usr/bin/docker compose --project-name proxmox-mcp --file compose.production.yml up --detach --no-build --pull never
+ExecStop=/usr/bin/docker compose --project-name proxmox-mcp --file compose.production.yml stop
+{% else %}
 WorkingDirectory={{ proxmox_mcp_service_current_path }}
 ExecStart=/usr/bin/docker compose --project-name proxmox-mcp --file compose.mcp.yml up --detach --no-build
 ExecStop=/usr/bin/docker compose --project-name proxmox-mcp --file compose.mcp.yml stop
+{% endif %}
 TimeoutStartSec=180
 TimeoutStopSec=60
 
