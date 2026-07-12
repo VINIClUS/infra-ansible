@@ -1,5 +1,8 @@
+import json
+import subprocess
 from pathlib import Path
 
+import pytest
 import yaml
 
 
@@ -22,6 +25,48 @@ def task_named(name: str) -> dict:
     )
 
 
+def run_capacity_role(tmp_path: Path, overrides: dict) -> subprocess.CompletedProcess:
+    playbook = tmp_path / "validate-proxmox-storage-capacity.yml"
+    playbook.write_text(
+        """---
+- name: Validate Proxmox capacity fixture
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  roles:
+    - role: proxmox_storage_capacity
+      tags:
+        - proxmox_storage_capacity
+""",
+        encoding="utf-8",
+    )
+    variables = {
+        "proxmox_storage_capacity_enabled": True,
+        "proxmox_storage_capacity_api_host": "pve-01.example.test",
+        "proxmox_storage_capacity_api_token_id": "root@pam!automation",
+        "proxmox_storage_capacity_api_token_secret": "fixture-secret",
+    }
+    variables.update(overrides)
+    return subprocess.run(
+        [
+            "ansible-playbook",
+            "-i",
+            "localhost,",
+            str(playbook),
+            "--limit",
+            "localhost",
+            "--tags",
+            "proxmox_storage_capacity",
+            "--extra-vars",
+            json.dumps(variables),
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
 def test_capacity_gate_is_disabled_read_only_and_fixed_to_rpool_thresholds():
     defaults = load_yaml("roles/proxmox_storage_capacity/defaults/main.yml")
     example = load_yaml("inventories/example/group_vars/all.yml")
@@ -36,6 +81,28 @@ def test_capacity_gate_is_disabled_read_only_and_fixed_to_rpool_thresholds():
     assert "method: get" in tasks
     for forbidden in ("method: put", "method: post", "method: delete", "ansible.builtin.command", "ansible.builtin.shell"):
         assert forbidden not in tasks
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    (
+        {"proxmox_storage_capacity_api_host": "https://pve-01.example.test"},
+        {"proxmox_storage_capacity_api_host": "user@pve-01.example.test"},
+        {"proxmox_storage_capacity_api_host": "pve-01.example.test/api"},
+        {"proxmox_storage_capacity_api_host": "pve-01.example.test injected"},
+        {"proxmox_storage_capacity_api_host": "pve-01.example.test\r\ninjected"},
+        {"proxmox_storage_capacity_api_token_id": "root@pam!automation\ninjected"},
+        {"proxmox_storage_capacity_api_token_secret": "fixture\r\ninjected"},
+    ),
+)
+def test_capacity_rejects_unsafe_api_credentials_before_any_uri_call(
+    tmp_path, overrides
+):
+    result = run_capacity_role(tmp_path, overrides)
+
+    output = result.stdout + result.stderr
+    assert result.returncode != 0, output
+    assert "Read rpool capacity" not in output
 
 
 def test_capacity_gate_reads_storage_status_without_mutation():

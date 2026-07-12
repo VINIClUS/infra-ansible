@@ -24,7 +24,7 @@ def valid_vars() -> dict:
         "infisical_secret_contracts": {
             "proxmox": {
                 "path": "/proxmox",
-                "required_keys": ["PROXMOX_API_TOKEN_SECRET"],
+                "required_keys": ["PVE_HOST", "PVE_TOKEN_ID", "PVE_TOKEN_SECRET"],
             },
             "minio": {
                 "path": "/minio",
@@ -77,9 +77,11 @@ def test_accepts_path_associated_contracts_and_reports_only_counts(tmp_path):
     assert result.returncode == 0, output
     assert '"contract_count": 2' in output
     assert '"path_count": 2' in output
-    assert '"required_key_count": 3' in output
+    assert '"required_key_count": 5' in output
     assert '"authentication": "universal-auth"' in output
-    assert "PROXMOX_API_TOKEN_SECRET" not in output
+    assert "PVE_HOST" not in output
+    assert "PVE_TOKEN_ID" not in output
+    assert "PVE_TOKEN_SECRET" not in output
     assert "OBJECT_STORAGE_ACCESS_KEY" not in output
     assert "OBJECT_STORAGE_SECRET_KEY" not in output
     assert '"proxmox"' not in output
@@ -92,12 +94,12 @@ def test_accepts_path_associated_contracts_and_reports_only_counts(tmp_path):
     "contracts",
     (
         {"proxmox": "/proxmox"},
-        {"proxmox": {"required_keys": ["PROXMOX_API_TOKEN_SECRET"]}},
+        {"proxmox": {"required_keys": ["PVE_HOST"]}},
         {"proxmox": {"path": "/proxmox"}},
         {
             "proxmox": {
                 "path": "/proxmox",
-                "required_keys": ["PROXMOX_API_TOKEN_SECRET"],
+                "required_keys": ["PVE_HOST", "PVE_TOKEN_ID", "PVE_TOKEN_SECRET"],
                 "unexpected": True,
             }
         },
@@ -105,7 +107,7 @@ def test_accepts_path_associated_contracts_and_reports_only_counts(tmp_path):
         {
             "proxmox": {
                 "path": "/proxmox",
-                "required_keys": "PROXMOX_API_TOKEN_SECRET",
+                "required_keys": "PVE_HOST",
             }
         },
     ),
@@ -152,7 +154,7 @@ def test_rejects_invalid_required_environment_names(tmp_path, invalid_name):
 def test_rejects_required_names_repeated_across_paths(tmp_path):
     variables = valid_vars()
     variables["infisical_secret_contracts"]["minio"]["required_keys"].append(
-        "PROXMOX_API_TOKEN_SECRET"
+        "PVE_TOKEN_SECRET"
     )
 
     result = run_role(tmp_path, variables)
@@ -192,7 +194,7 @@ def test_defaults_and_public_example_expose_only_path_associated_contracts():
     assert example["infisical_secret_contracts"] == {
         "proxmox": {
             "path": "/proxmox",
-            "required_keys": ["PROXMOX_API_TOKEN_SECRET"],
+            "required_keys": ["PVE_HOST", "PVE_TOKEN_ID", "PVE_TOKEN_SECRET"],
         },
         "edge_proxy": {
             "path": "/edge-proxy",
@@ -208,6 +210,15 @@ def test_defaults_and_public_example_expose_only_path_associated_contracts():
     }
 
 
+def test_public_proxmox_contract_uses_only_infrastructure_pve_credentials():
+    example = load_yaml("inventories/example/group_vars/all.yml")
+
+    assert example["infisical_secret_contracts"]["proxmox"] == {
+        "path": "/proxmox",
+        "required_keys": ["PVE_HOST", "PVE_TOKEN_ID", "PVE_TOKEN_SECRET"],
+    }
+
+
 def test_role_documentation_defines_the_path_associated_redacted_contract():
     documentation = read("roles/infisical_runtime/README.md")
 
@@ -220,5 +231,8 @@ def test_role_documentation_defines_the_path_associated_redacted_contract():
         "counts only",
         "Universal Auth",
         "static-token",
+        "PVE_HOST",
+        "PVE_TOKEN_ID",
+        "PVE_TOKEN_SECRET",
     ):
         assert expected in documentation

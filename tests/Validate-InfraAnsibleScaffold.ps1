@@ -125,6 +125,9 @@ foreach ($flattenedVariable in @("infisical_secret_paths:", "infisical_required_
 }
 Assert-FileContains -RelativePath "inventories\example\group_vars\all.yml" -Pattern "minio_buckets"
 Assert-FileContains -RelativePath "inventories\example\group_vars\all.yml" -Pattern "infisical_project_id"
+Assert-FileContains -RelativePath "inventories\example\group_vars\all.yml" -Pattern "PVE_HOST"
+Assert-FileContains -RelativePath "inventories\example\group_vars\all.yml" -Pattern "PVE_TOKEN_ID"
+Assert-FileContains -RelativePath "inventories\example\group_vars\all.yml" -Pattern "PVE_TOKEN_SECRET"
 Assert-FileContains -RelativePath "inventories\example\group_vars\all.yml" -Pattern "OBJECT_STORAGE_ACCESS_KEY"
 Assert-FileContains -RelativePath "inventories\example\group_vars\all.yml" -Pattern "OBJECT_STORAGE_SECRET_KEY"
 Assert-FileContains -RelativePath "tools\ansible\Dockerfile" -Pattern "INFISICAL_CLI_VERSION=0\.43\.84"

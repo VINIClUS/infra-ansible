@@ -1,6 +1,9 @@
+import json
 import re
+import subprocess
 from pathlib import Path
 
+import pytest
 import yaml
 
 
@@ -23,6 +26,51 @@ def task_named(name: str) -> dict:
     )
 
 
+def run_policy_role(tmp_path: Path, overrides: dict) -> subprocess.CompletedProcess:
+    playbook = tmp_path / "validate-proxmox-lxc-policy.yml"
+    playbook.write_text(
+        """---
+- name: Validate existing-LXC policy fixture
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  roles:
+    - role: proxmox_lxc_policy
+      tags:
+        - proxmox_lxc_policy
+""",
+        encoding="utf-8",
+    )
+    variables = {
+        "proxmox_lxc_policy_enabled": True,
+        "proxmox_lxc_policy_api_host": "pve-01.example.test",
+        "proxmox_lxc_policy_api_token_id": "root@pam!automation",
+        "proxmox_lxc_policy_api_token_secret": "fixture-secret",
+        "proxmox_lxc_policy_vmid": 401,
+        "proxmox_lxc_policy_node": "pve-01",
+        "proxmox_lxc_policy_hostname": "authentik",
+    }
+    variables.update(overrides)
+    return subprocess.run(
+        [
+            "ansible-playbook",
+            "-i",
+            "localhost,",
+            str(playbook),
+            "--limit",
+            "localhost",
+            "--tags",
+            "proxmox_lxc_policy",
+            "--extra-vars",
+            json.dumps(variables),
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
 def test_policy_is_disabled_and_requires_one_exact_limit_and_tag():
     defaults = load_yaml("roles/proxmox_lxc_policy/defaults/main.yml")
     assertions = task_named("Validate narrow existing-LXC policy contract")[
@@ -35,6 +83,28 @@ def test_policy_is_disabled_and_requires_one_exact_limit_and_tag():
     assert "ansible_run_tags | list | sort == ['proxmox_lxc_policy']" in assertions
     assert "proxmox_lxc_policy_api_port | int >= 1" in assertions
     assert "proxmox_lxc_policy_api_port | int <= 65535" in assertions
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    (
+        {"proxmox_lxc_policy_api_host": "https://pve-01.example.test"},
+        {"proxmox_lxc_policy_api_host": "user@pve-01.example.test"},
+        {"proxmox_lxc_policy_api_host": "pve-01.example.test/api"},
+        {"proxmox_lxc_policy_api_host": "pve-01.example.test injected"},
+        {"proxmox_lxc_policy_api_host": "pve-01.example.test\r\ninjected"},
+        {"proxmox_lxc_policy_api_token_id": "root@pam!automation\ninjected"},
+        {"proxmox_lxc_policy_api_token_secret": "fixture\r\ninjected"},
+    ),
+)
+def test_policy_rejects_unsafe_api_credentials_before_any_uri_call(
+    tmp_path, overrides
+):
+    result = run_policy_role(tmp_path, overrides)
+
+    output = result.stdout + result.stderr
+    assert result.returncode != 0, output
+    assert "Read existing Proxmox resource identity" not in output
 
 
 def test_policy_reads_and_validates_exact_existing_lxc_identity_and_digest():

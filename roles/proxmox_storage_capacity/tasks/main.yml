@@ -16,11 +16,17 @@
       - ansible_limit | trim == inventory_hostname
       - ansible_play_hosts_all == [inventory_hostname]
       - ansible_run_tags | list | sort == ['proxmox_storage_capacity']
-      - proxmox_storage_capacity_api_host | length > 0
+      - >-
+        proxmox_storage_capacity_api_host is
+        match('^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(?:\.(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?))*$')
       - proxmox_storage_capacity_api_port | int >= 1
       - proxmox_storage_capacity_api_port | int <= 65535
       - proxmox_storage_capacity_api_token_id | length > 0
+      - "'\r' not in proxmox_storage_capacity_api_token_id"
+      - "'\n' not in proxmox_storage_capacity_api_token_id"
       - proxmox_storage_capacity_api_token_secret | length > 0
+      - "'\r' not in proxmox_storage_capacity_api_token_secret"
+      - "'\n' not in proxmox_storage_capacity_api_token_secret"
       - proxmox_storage_capacity_validate_certs is boolean
       - proxmox_storage_capacity_node is match('^[A-Za-z0-9][A-Za-z0-9.-]*$')
       - proxmox_storage_capacity_storage == 'rpool'
@@ -28,7 +34,8 @@
       - proxmox_storage_capacity_critical_percent | int == 90
     fail_msg: >-
       Capacity validation requires one exact localhost limit, only the
-      proxmox_storage_capacity tag, rpool, and fixed 85/90 thresholds.
+      proxmox_storage_capacity tag, a clean API DNS hostname or IPv4 address,
+      single-line API credentials, rpool, and fixed 85/90 thresholds.
   no_log: true
 
 - name: Read rpool capacity

@@ -16,11 +16,17 @@
       - ansible_limit | trim == inventory_hostname
       - ansible_play_hosts_all == [inventory_hostname]
       - ansible_run_tags | list | sort == ['proxmox_lxc_policy']
-      - proxmox_lxc_policy_api_host | length > 0
+      - >-
+        proxmox_lxc_policy_api_host is
+        match('^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(?:\.(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?))*$')
       - proxmox_lxc_policy_api_port | int >= 1
       - proxmox_lxc_policy_api_port | int <= 65535
       - proxmox_lxc_policy_api_token_id | length > 0
+      - "'\r' not in proxmox_lxc_policy_api_token_id"
+      - "'\n' not in proxmox_lxc_policy_api_token_id"
       - proxmox_lxc_policy_api_token_secret | length > 0
+      - "'\r' not in proxmox_lxc_policy_api_token_secret"
+      - "'\n' not in proxmox_lxc_policy_api_token_secret"
       - proxmox_lxc_policy_validate_certs is boolean
       - proxmox_lxc_policy_vmid | int >= 100
       - proxmox_lxc_policy_node is match('^[A-Za-z0-9][A-Za-z0-9.-]*$')
@@ -34,8 +40,9 @@
       - proxmox_lxc_policy_protection is boolean
     fail_msg: >-
       Existing-LXC policy requires one exact localhost limit, only the
-      proxmox_lxc_policy tag, an existing unprivileged LXC identity, and
-      boolean onboot/protection policy.
+      proxmox_lxc_policy tag, a clean API DNS hostname or IPv4 address,
+      single-line API credentials, an existing unprivileged LXC identity,
+      and boolean onboot/protection policy.
   no_log: true
 
 - name: Read existing Proxmox resource identity

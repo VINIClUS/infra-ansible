@@ -11,7 +11,9 @@ infisical_secret_contracts:
   proxmox:
     path: /proxmox
     required_keys:
-      - PROXMOX_API_TOKEN_SECRET
+      - PVE_HOST
+      - PVE_TOKEN_ID
+      - PVE_TOKEN_SECRET
   edge_proxy:
     path: /edge-proxy
     required_keys:
