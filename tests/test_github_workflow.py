@@ -32,12 +32,13 @@ def step_named(job: dict, name: str) -> dict:
     return next(step for step in job["steps"] if step.get("name") == name)
 
 
-def test_workflow_has_only_pr_and_main_push_triggers():
+def test_workflow_has_only_trusted_validation_and_release_triggers():
     workflow = load_workflow()
 
     assert workflow["on"] == {
         "pull_request": {"branches": ["main"]},
         "push": {"branches": ["main"]},
+        "repository_dispatch": {"types": ["proxmox-mcp-release"]},
     }
     assert "workflow_dispatch" not in read_workflow()
     assert "pull_request_target" not in read_workflow()
@@ -58,7 +59,44 @@ def test_workflow_uses_least_privilege_and_separates_runner_trust_boundaries():
     ]
     assert [job["runs-on"] for job in jobs.values()].count(
         ["self-hosted", "linux", "x64", "ansible-prod"]
-    ) == 1
+    ) == 2
+
+
+def test_mcp_dispatch_is_validated_hosted_then_uses_only_the_fixed_wrapper():
+    jobs = load_workflow()["jobs"]
+    validate = jobs["validate"]
+    deploy = jobs["deploy_proxmox_mcp"]
+
+    validation = step_named(validate, "Validate the Proxmox MCP release payload")
+    assert validation["if"] == "github.event_name == 'repository_dispatch'"
+    assert validation["run"] == (
+        'python tools/deploy/validate_proxmox_mcp_dispatch.py "$GITHUB_EVENT_PATH"'
+    )
+
+    assert deploy["needs"] == "validate"
+    assert "github.event_name == 'repository_dispatch'" in " ".join(
+        deploy["if"].split()
+    )
+    assert "github.event.action == 'proxmox-mcp-release'" in " ".join(
+        deploy["if"].split()
+    )
+    assert deploy["runs-on"] == ["self-hosted", "linux", "x64", "ansible-prod"]
+    assert deploy["environment"] == "production"
+    assert deploy["concurrency"] == {
+        "group": "proxmox-mcp-production",
+        "cancel-in-progress": False,
+    }
+    assert not steps_using(deploy, "actions/checkout")
+
+    run_steps = [step for step in deploy["steps"] if "run" in step]
+    assert len(run_steps) == 1
+    assert run_steps[0]["env"] == {
+        "APP_SHA": "${{ github.event.client_payload.app_sha }}",
+        "IMAGE_DIGEST": "${{ github.event.client_payload.image_digest }}",
+    }
+    assert run_steps[0]["run"] == (
+        'sudo /usr/local/sbin/proxmox-mcp-deploy "$APP_SHA" "$IMAGE_DIGEST"'
+    )
 
 
 def test_deploy_requires_the_exact_trusted_main_context():

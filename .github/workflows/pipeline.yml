@@ -6,6 +6,8 @@ name: Validate and deploy
     branches: [main]
   push:
     branches: [main]
+  repository_dispatch:
+    types: [proxmox-mcp-release]
 
 permissions:
   contents: read
@@ -35,6 +37,11 @@ jobs:
             ansible-lint \
             yamllint
           ansible-galaxy collection install --requirements-file requirements.yml
+
+      - name: Validate the Proxmox MCP release payload
+        if: github.event_name == 'repository_dispatch'
+        shell: bash
+        run: python tools/deploy/validate_proxmox_mcp_dispatch.py "$GITHUB_EVENT_PATH"
 
       - name: Run Python tests
         shell: bash
@@ -125,3 +132,23 @@ jobs:
       - name: Deploy the validated revision
         shell: bash
         run: sudo /usr/local/sbin/infra-ansible-deploy "$GITHUB_SHA"
+
+  deploy_proxmox_mcp:
+    name: Deploy Proxmox MCP production
+    needs: validate
+    if: >-
+      github.event_name == 'repository_dispatch' &&
+      github.event.action == 'proxmox-mcp-release' &&
+      github.repository == 'VINIClUS/infra-ansible'
+    runs-on: [self-hosted, linux, x64, ansible-prod]
+    environment: production
+    concurrency:
+      group: proxmox-mcp-production
+      cancel-in-progress: false
+    steps:
+      - name: Deploy the validated Proxmox MCP release
+        shell: bash
+        env:
+          APP_SHA: ${{ github.event.client_payload.app_sha }}
+          IMAGE_DIGEST: ${{ github.event.client_payload.image_digest }}
+        run: sudo /usr/local/sbin/proxmox-mcp-deploy "$APP_SHA" "$IMAGE_DIGEST"
