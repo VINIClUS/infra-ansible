@@ -215,15 +215,6 @@
     mode: "0644"
   when: proxmox_mcp_service_environment != 'production'
 
-- name: Materialize the infrastructure-owned production Compose contract
-  ansible.builtin.template:
-    src: compose.production.yml.j2
-    dest: "{{ proxmox_mcp_service_config_path }}/compose.production.yml"
-    owner: root
-    group: root
-    mode: "0644"
-  when: proxmox_mcp_service_environment == 'production'
-
 - name: Activate the exact release path
   ansible.builtin.file:
     src: "{{ proxmox_mcp_service_release_root }}/{{ proxmox_mcp_service_repo_ref }}"
@@ -232,7 +223,7 @@
     force: true
   when: proxmox_mcp_service_environment != 'production'
 
-- name: Install the boot-time Compose unit
+- name: Install the local boot-time Compose unit
   ansible.builtin.template:
     src: proxmox-mcp.service.j2
     dest: /etc/systemd/system/proxmox-mcp.service
@@ -240,9 +231,11 @@
     group: root
     mode: "0644"
   notify: Reload systemd for Proxmox MCP
+  when: proxmox_mcp_service_environment != 'production'
 
-- name: Apply pending systemd unit reloads
+- name: Apply pending local systemd unit reloads
   ansible.builtin.meta: flush_handlers
+  when: proxmox_mcp_service_environment != 'production'
 
 - name: Authenticate only for the private MCP image pull
   when: proxmox_mcp_service_image | length > 0
@@ -324,6 +317,27 @@
         fail_msg: >-
           The immutable commit tag, approved digest, and OCI revision are not
           bound to the same Proxmox MCP release.
+
+    - name: Materialize the infrastructure-owned production Compose contract
+      ansible.builtin.template:
+        src: compose.production.yml.j2
+        dest: "{{ proxmox_mcp_service_config_path }}/compose.production.yml"
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Reload systemd for Proxmox MCP
+
+    - name: Install the production boot-time Compose unit
+      ansible.builtin.template:
+        src: proxmox-mcp.service.j2
+        dest: /etc/systemd/system/proxmox-mcp.service
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Reload systemd for Proxmox MCP
+
+    - name: Apply pending production systemd unit reloads
+      ansible.builtin.meta: flush_handlers
 
     - name: Activate the infrastructure-owned production Compose project
       community.docker.docker_compose_v2:

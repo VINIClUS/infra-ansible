@@ -149,6 +149,8 @@ def test_production_compose_is_infrastructure_owned_and_hardened():
     assert "src: compose.production.yml.j2" in tasks
     assert "dest: \"{{ proxmox_mcp_service_config_path }}/compose.production.yml\"" in tasks
     assert tasks.index("Bind the commit tag digest and OCI revision") < tasks.index(
+        "Materialize the infrastructure-owned production Compose contract"
+    ) < tasks.index(
         "Activate the infrastructure-owned production Compose project"
     )
     assert tasks.index("Activate the infrastructure-owned production Compose project") < tasks.index(
