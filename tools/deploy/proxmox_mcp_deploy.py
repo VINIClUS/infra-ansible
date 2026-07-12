@@ -734,7 +734,9 @@ def build_playbook_invocation(
         f"infra_ansible_inventory_sha={inventory_sha}",
     ]
     child_env = _base_child_env(base_env)
-    child_env.update(runtime_secrets)
+    child_env["PROXMOX_MCP_RUNTIME_JSON"] = json.dumps(
+        dict(runtime_secrets), separators=(",", ":"), sort_keys=True
+    )
     child_env.update(registry_secrets)
     return command, child_env
 

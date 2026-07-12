@@ -29,6 +29,9 @@ owns the immutable application image and the versioned runtime contract in
 reads that manifest from the exact approved application Git object, validates
 its schema, root secret path, and environment names, and passes those names to
 Ansible as structured data. It never reads a mutable sibling checkout.
+Runtime values cross the controller boundary only as nested data in the fixed
+`PROXMOX_MCP_RUNTIME_JSON` envelope; application-controlled names cannot become
+root Ansible process environment-variable names.
 
 `infra-ansible` owns the production Compose file, guest configuration, image
 tag/digest/OCI-revision binding, activation, health check, and rollback

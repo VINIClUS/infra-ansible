@@ -57,6 +57,13 @@ private keys are materialized below `/run/proxmox-mcp-deploy` with mode 0600 and
 removed before the process exits. The MCP host public key is derived from the
 temporary private key, never read from a runner home directory.
 
+Application runtime values cross the root Ansible process boundary only in the
+fixed `PROXMOX_MCP_RUNTIME_JSON` envelope. Manifest-controlled names are nested
+JSON keys, never controller environment-variable names, so names such as
+`PATH`, `ANSIBLE_CONFIG`, or `GHCR_READ_TOKEN` cannot alter Ansible execution or
+collide with the separate registry credential. Secret values remain absent from
+command-line arguments, and envelope parsing and validation use `no_log`.
+
 An MCP release dispatch accepts only the current private repository `main`
 SHA and one `sha256` image digest. The deployment checks the immutable SHA tag,
 the approved digest, and the OCI revision label before Compose is reconciled.

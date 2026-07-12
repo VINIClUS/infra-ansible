@@ -85,7 +85,32 @@ def test_role_materializes_only_the_allowlisted_runtime_environment():
     assert "='" in runtime_env
     assert "proxmox_mcp_service_runtime_environment[name]" in runtime_env
     assert "lookup('ansible.builtin.env', name)" not in runtime_env
+    assert "lookup('ansible.builtin.env', 'PROXMOX_MCP_RUNTIME_JSON')" in tasks
+    assert "proxmox_mcp_service_runtime_envelope | from_json" in tasks
+    assert "lookup('ansible.builtin.env', item)" not in tasks
+    assert "difference(proxmox_mcp_service_runtime_environment.keys()" in tasks
     assert "Materialize the allowlisted Proxmox MCP environment" in tasks
+
+
+def test_role_idempotently_removes_legacy_guest_source_topology():
+    tasks = read("roles/proxmox_mcp_service/tasks/main.yml")
+
+    assert "Remove the legacy guest Git package" in tasks
+    git_cleanup = tasks.split("Remove the legacy guest Git package", 1)[1].split(
+        "- name:", 1
+    )[0]
+    assert "name: git" in git_cleanup
+    assert "state: absent" in git_cleanup
+    assert "Remove legacy guest source release paths" in tasks
+    source_cleanup = tasks.split("Remove legacy guest source release paths", 1)[1].split(
+        "- name:", 1
+    )[0]
+    assert "state: absent" in source_cleanup
+    assert "/opt/proxmox-mcp/releases" in source_cleanup
+    assert "/opt/proxmox-mcp/current" in source_cleanup
+    assert tasks.index("Remove legacy guest source release paths") < tasks.index(
+        "Activate the infrastructure-owned production Compose project"
+    )
 
 
 def test_playbook_and_collection_are_explicit():

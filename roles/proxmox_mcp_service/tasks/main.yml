@@ -74,19 +74,34 @@
       production image, a dedicated SSH public key, one exact --limit host,
       and only the proxmox_mcp_service tag.
 
-- name: Read declared runtime values from the controller environment
+- name: Read the fixed application runtime envelope
+  ansible.builtin.set_fact:
+    proxmox_mcp_service_runtime_envelope: >-
+      {{ lookup('ansible.builtin.env', 'PROXMOX_MCP_RUNTIME_JSON') }}
+  no_log: true
+
+- name: Parse the fixed application runtime envelope
   ansible.builtin.set_fact:
     proxmox_mcp_service_runtime_environment: >-
-      {{ proxmox_mcp_service_runtime_environment | default({}) |
-         combine({item: lookup('ansible.builtin.env', item)}) }}
-  loop: >-
-    {{ proxmox_mcp_service_required_env_names +
-       proxmox_mcp_service_optional_env_names }}
+      {{ proxmox_mcp_service_runtime_envelope | from_json }}
   no_log: true
 
 - name: Validate declared runtime values without logging them
   ansible.builtin.assert:
     that:
+      - proxmox_mcp_service_runtime_environment is mapping
+      - >-
+        proxmox_mcp_service_required_env_names |
+        difference(proxmox_mcp_service_runtime_environment.keys()) |
+        length == 0
+      - >-
+        proxmox_mcp_service_runtime_environment.keys() |
+        difference(proxmox_mcp_service_required_env_names +
+                   proxmox_mcp_service_optional_env_names) |
+        length == 0
+      - >-
+        proxmox_mcp_service_runtime_environment.values() |
+        reject('string') | list | length == 0
       - >-
         proxmox_mcp_service_required_env_names |
         map('extract', proxmox_mcp_service_runtime_environment) |
@@ -134,6 +149,19 @@
     name: "{{ proxmox_mcp_service_packages }}"
     state: present
     update_cache: true
+
+- name: Remove the legacy guest Git package
+  ansible.builtin.apt:
+    name: git
+    state: absent
+
+- name: Remove legacy guest source release paths
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /opt/proxmox-mcp/current
+    - /opt/proxmox-mcp/releases
 
 - name: Activate the Docker ingress allowlist before publishing MCP
   ansible.builtin.systemd_service:

@@ -8,7 +8,9 @@ requires production mode, an exact `--limit`, and only the
 The infrastructure deployer obtains the required and optional environment names
 from the exact application SHA's canonical runtime manifest and supplies the
 lists to this role. Runtime values come from the resulting allowlisted
-controller environment. Required values must be populated; all populated
+controller envelope. The role parses only `PROXMOX_MCP_RUNTIME_JSON`, verifies
+that it contains every required name and no undeclared name, and keeps parsing
+and validation under `no_log`. Required values must be populated; all populated
 required or optional values reject NUL, CR, and LF. The structured OpenSSH
 public-key validation remains separate from this scalar runtime validation.
 
@@ -18,6 +20,11 @@ tag and approved digest. It verifies that the tag and digest resolve to the
 same image and that the OCI revision equals the requested commit before
 activation. The guest has no application Git checkout, controller-archive
 flow, source release directories, or Git package.
+
+For upgrades from the previous source-capable role, each production run
+idempotently removes the guest `git` package and the legacy
+`/opt/proxmox-mcp/releases` and `/opt/proxmox-mcp/current` paths before image
+activation.
 
 The SQLite database and audit log remain in the fixed Docker volume
 `proxmox_mcp_data`, including across activation and deployer-managed rollback.

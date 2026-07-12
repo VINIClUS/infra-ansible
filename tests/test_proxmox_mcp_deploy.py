@@ -157,12 +157,17 @@ def test_playbook_command_is_fixed_and_contains_no_secrets():
         release(),
         runtime_contract=deploy.RuntimeContract(
             secret_path="/",
-            required=("PVE_HOST",),
+            required=("PVE_HOST", "PATH", "ANSIBLE_CONFIG", "GHCR_READ_TOKEN"),
             optional=("PVE_PORT",),
         ),
         infra_sha=OTHER_SHA,
         inventory_sha="e" * 40,
-        runtime_secrets={"PVE_HOST": "secret-runtime-value"},
+        runtime_secrets={
+            "PVE_HOST": "secret-runtime-value",
+            "PATH": "/tmp/app-controlled-path",
+            "ANSIBLE_CONFIG": "/tmp/app-controlled-ansible.cfg",
+            "GHCR_READ_TOKEN": "app-controlled-registry-collision",
+        },
         registry_secrets={
             "GHCR_READ_USERNAME": "registry-user",
             "GHCR_READ_TOKEN": "registry-secret-value",
@@ -181,7 +186,12 @@ def test_playbook_command_is_fixed_and_contains_no_secrets():
     assert not any("proxmox_mcp_service_release_source" in item for item in command)
     contract_vars = json.loads(command[command.index("--extra-vars") + 1])
     assert contract_vars == {
-        "proxmox_mcp_service_required_env_names": ["PVE_HOST"],
+        "proxmox_mcp_service_required_env_names": [
+            "PVE_HOST",
+            "PATH",
+            "ANSIBLE_CONFIG",
+            "GHCR_READ_TOKEN",
+        ],
         "proxmox_mcp_service_optional_env_names": ["PVE_PORT"],
     }
     assert (
@@ -190,13 +200,30 @@ def test_playbook_command_is_fixed_and_contains_no_secrets():
     ) in command
     assert "secret-runtime-value" not in rendered
     assert "registry-secret-value" not in rendered
-    assert child_env["PVE_HOST"] == "secret-runtime-value"
+    assert "/tmp/app-controlled-path" not in rendered
+    assert "/tmp/app-controlled-ansible.cfg" not in rendered
+    assert "app-controlled-registry-collision" not in rendered
+    assert "PVE_HOST" not in child_env
     assert child_env["GHCR_READ_TOKEN"] == "registry-secret-value"
     assert command[command.index("--private-key") + 1] == "/run/mcp-key"
     assert "proxmox_mcp_service_ssh_public_key_file=/run/mcp-key.pub" in command
     assert "PVE_SSH_PUBLIC_KEY_FILE" not in child_env
     assert child_env["PATH"] == "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin"
     assert "ANSIBLE_CONFIG" not in child_env
+    assert set(child_env) == {
+        "HOME",
+        "LANG",
+        "PATH",
+        "PROXMOX_MCP_RUNTIME_JSON",
+        "GHCR_READ_USERNAME",
+        "GHCR_READ_TOKEN",
+    }
+    assert json.loads(child_env["PROXMOX_MCP_RUNTIME_JSON"]) == {
+        "PVE_HOST": "secret-runtime-value",
+        "PATH": "/tmp/app-controlled-path",
+        "ANSIBLE_CONFIG": "/tmp/app-controlled-ansible.cfg",
+        "GHCR_READ_TOKEN": "app-controlled-registry-collision",
+    }
 
 
 def test_secret_allowlists_discard_unrelated_exports():
@@ -815,6 +842,10 @@ def test_main_orchestration_uses_separate_secret_projects_and_cleans_key(monkeyp
     def fake_run(command, **kwargs):
         assert key_active["value"]
         assert kwargs["env"]["GHCR_READ_TOKEN"] == "registry-and-api-token"
+        assert "PVE_HOST" not in kwargs["env"]
+        assert json.loads(kwargs["env"]["PROXMOX_MCP_RUNTIME_JSON"]) == {
+            "PVE_HOST": "value-PVE_HOST"
+        }
         return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
 
     deploy.deploy_release(SHA, DIGEST, run=fake_run, base_env={"UNTRUSTED": "x"})
