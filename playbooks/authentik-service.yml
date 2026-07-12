@@ -5,6 +5,16 @@
   gather_facts: true
   serial: 1
   roles:
+    - role: docker_ingress_allowlist
+      vars:
+        docker_ingress_allowlist_enabled: >-
+          {{ authentik_service_ingress_allowlist_enabled }}
+        docker_ingress_allowlist_chain_name: AUTHENTIK-INGRESS
+        docker_ingress_allowlist_source_ipv4: >-
+          {{ authentik_service_ingress_source_ipv4 }}
+        docker_ingress_allowlist_port: 9000
+      tags:
+        - authentik_service
     - role: authentik_service
       tags:
         - authentik_service

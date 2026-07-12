@@ -1,0 +1,12 @@
+[Unit]
+Description=Reconcile the service-specific Docker ingress allowlist
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart={{ docker_ingress_allowlist_script_path }}
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

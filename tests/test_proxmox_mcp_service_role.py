@@ -17,6 +17,9 @@ def test_role_is_disabled_and_requires_pinned_release_contract():
     assert "  - docker-compose\n" in defaults
     assert "docker-compose-v2" not in defaults
     assert "proxmox_mcp_service_listen_address: 127.0.0.1" in defaults
+    assert "proxmox_mcp_service_ingress_allowlist_enabled: false" in defaults
+    assert 'proxmox_mcp_service_ingress_source_ipv4: ""' in defaults
+    assert 'proxmox_mcp_service_image: ""' in defaults
     assert "proxmox_mcp_service_resource_kind: lxc" in defaults
     assert "proxmox_mcp_service_release_source: git" in defaults
     assert 'proxmox_mcp_service_controller_repo_path: ""' in defaults
@@ -73,6 +76,9 @@ def test_role_keeps_secrets_out_of_compose_project_dotenv():
     tasks = read("roles/proxmox_mcp_service/tasks/main.yml")
     assert "='" in runtime_env
     assert "PVE_SSH_PUBLIC_KEY_FILE=" in project_env
+    assert "MCP_PUBLISH_ADDRESS={{ proxmox_mcp_service_listen_address }}" in project_env
+    assert "PROXMOX_MCP_IMAGE={{ proxmox_mcp_service_image }}" in project_env
+    assert "{% if proxmox_mcp_service_image | length > 0 %}" in project_env
     assert "PVE_TOKEN_SECRET" not in project_env
     assert ".proxmox-mcp.env" in tasks
 
@@ -84,3 +90,34 @@ def test_playbook_and_collection_are_explicit():
     assert "serial: 1" in playbook
     assert "role: proxmox_mcp_service" in playbook
     assert "community.docker" in requirements
+
+
+def test_private_bind_requires_allowlisting_and_production_image_requires_digest():
+    tasks = read("roles/proxmox_mcp_service/tasks/main.yml")
+
+    assert "proxmox_mcp_service_ingress_allowlist_enabled is boolean" in tasks
+    assert "proxmox_mcp_service_listen_address == '127.0.0.1'" in tasks
+    assert "proxmox_mcp_service_ingress_allowlist_enabled | bool" in tasks
+    assert "proxmox_mcp_service_image is match('^[^\\s]+@sha256:[0-9a-f]{64}$')" in tasks
+    assert "proxmox_mcp_service_environment != 'production'" in tasks
+
+
+def test_playbook_applies_allowlist_before_the_mcp_service_with_one_narrow_tag():
+    import yaml
+
+    play = yaml.safe_load(read("playbooks/proxmox-mcp-service.yml"))[0]
+
+    assert [role["role"] for role in play["roles"]] == [
+        "docker_ingress_allowlist",
+        "proxmox_mcp_service",
+    ]
+    assert all(role["tags"] == ["proxmox_mcp_service"] for role in play["roles"])
+    ingress = play["roles"][0]["vars"]
+    assert ingress["docker_ingress_allowlist_enabled"] == (
+        "{{ proxmox_mcp_service_ingress_allowlist_enabled }}"
+    )
+    assert ingress["docker_ingress_allowlist_chain_name"] == "PROXMOX-MCP-INGRESS"
+    assert ingress["docker_ingress_allowlist_source_ipv4"] == (
+        "{{ proxmox_mcp_service_ingress_source_ipv4 }}"
+    )
+    assert ingress["docker_ingress_allowlist_port"] == 3100

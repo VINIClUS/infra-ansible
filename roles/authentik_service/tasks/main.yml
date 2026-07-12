@@ -21,10 +21,13 @@
       - ansible_play_hosts_all[0] == inventory_hostname
       - ansible_run_tags | list | sort == ['authentik_service']
       - authentik_service_blueprint_contract_verified | bool
+      - authentik_service_ingress_allowlist_enabled is boolean
       - >-
-        authentik_service_private_address is match(
-          '^(10\.(?:[0-9]{1,3}\.){2}[0-9]{1,3}|192\.168\.(?:[0-9]{1,3}\.)[0-9]{1,3}|172\.(?:1[6-9]|2[0-9]|3[01])\.(?:[0-9]{1,3}\.)[0-9]{1,3})$'
-        )
+        authentik_service_private_address == '127.0.0.1' or
+        (authentik_service_ingress_allowlist_enabled | bool and
+         authentik_service_private_address is match(
+           '^(10\.(?:[0-9]{1,3}\.){2}[0-9]{1,3}|192\.168\.(?:[0-9]{1,3}\.)[0-9]{1,3}|172\.(?:1[6-9]|2[0-9]|3[01])\.(?:[0-9]{1,3}\.)[0-9]{1,3})$'
+         ))
       - authentik_service_private_address.split('.') | map('int') | max <= 255
       - authentik_service_private_address.split('.') | map('int') | min >= 0
       - authentik_service_listen_port | int == 9000
@@ -41,8 +44,9 @@
       - authentik_service_blueprint_src | length > 0
       - authentik_service_blueprint_sha256 is match('^[0-9a-f]{64}$')
     fail_msg: >-
-      Authentik deployment requires Debian, LXC, one exact --limit host,
-      only the authentik_service tag, and a separately verified blueprint.
+      Authentik deployment requires Debian, LXC, loopback or an allowlisted
+      private bind, one exact --limit host, only the authentik_service tag,
+      and a separately verified blueprint.
 
 - name: Read the separately reviewed blueprint contract
   ansible.builtin.set_fact:

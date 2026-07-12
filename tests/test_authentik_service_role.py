@@ -22,7 +22,9 @@ def test_role_scaffold_is_disabled_and_pins_the_runtime():
         "docker.io/library/postgres:16-alpine@sha256:"
         "7a396fd264a2067788b6551122b50f162bf6136312c7fc9d74381cb92c648382"
     ) in defaults
-    assert 'authentik_service_private_address: ""' in defaults
+    assert "authentik_service_private_address: 127.0.0.1" in defaults
+    assert "authentik_service_ingress_allowlist_enabled: false" in defaults
+    assert 'authentik_service_ingress_source_ipv4: ""' in defaults
     assert "authentik_service_blueprint_contract_verified: false" in defaults
 
 
@@ -40,12 +42,27 @@ def test_role_requires_debian_lxc_one_exact_limit_and_only_its_tag():
 
 
 def test_dedicated_playbook_has_the_narrow_role_tag():
+    import yaml
+
     playbook = read("playbooks/authentik-service.yml")
+    play = yaml.safe_load(playbook)[0]
 
     assert "hosts: linux_guests" in playbook
     assert "serial: 1" in playbook
-    assert "role: authentik_service" in playbook
-    assert "- authentik_service" in playbook
+    assert [role["role"] for role in play["roles"]] == [
+        "docker_ingress_allowlist",
+        "authentik_service",
+    ]
+    assert all(role["tags"] == ["authentik_service"] for role in play["roles"])
+    ingress = play["roles"][0]["vars"]
+    assert ingress["docker_ingress_allowlist_enabled"] == (
+        "{{ authentik_service_ingress_allowlist_enabled }}"
+    )
+    assert ingress["docker_ingress_allowlist_chain_name"] == "AUTHENTIK-INGRESS"
+    assert ingress["docker_ingress_allowlist_source_ipv4"] == (
+        "{{ authentik_service_ingress_source_ipv4 }}"
+    )
+    assert ingress["docker_ingress_allowlist_port"] == 9000
 
 
 def test_compose_has_only_the_required_private_services_and_storage():
@@ -107,6 +124,8 @@ def test_private_ipv4_contract_bounds_every_octet():
 
     assert "authentik_service_private_address.split('.') | map('int') | max <= 255" in tasks
     assert "authentik_service_private_address.split('.') | map('int') | min >= 0" in tasks
+    assert "authentik_service_private_address == '127.0.0.1'" in tasks
+    assert "authentik_service_ingress_allowlist_enabled | bool" in tasks
 
 
 def test_secrets_are_allowlisted_protected_and_bootstrap_is_one_time():

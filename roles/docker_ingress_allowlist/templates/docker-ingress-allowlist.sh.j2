@@ -1,0 +1,41 @@
+#!/bin/sh
+set -eu
+
+readonly IPTABLES='{{ docker_ingress_allowlist_iptables_path }}'
+readonly CHAIN='{{ docker_ingress_allowlist_chain_name }}'
+readonly SOURCE='{{ docker_ingress_allowlist_source_ipv4 }}'
+readonly PORT={{ docker_ingress_allowlist_port | int }}
+
+iptables() {
+    "$IPTABLES" "$@"
+}
+
+# Docker owns DOCKER-USER. Fail closed if Docker has not created it yet.
+iptables -S DOCKER-USER >/dev/null
+iptables -N "$CHAIN" 2>/dev/null || true
+
+current_rules=$(iptables -S "$CHAIN" | sed -n '/^-A /p')
+desired_rules=$(cat <<EOF
+-A $CHAIN -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+-A $CHAIN -p tcp -s $SOURCE/32 --dport $PORT -j ACCEPT
+-A $CHAIN -p tcp --dport $PORT -j DROP
+-A $CHAIN -j RETURN
+EOF
+)
+
+if [ "$current_rules" != "$desired_rules" ]; then
+    iptables -F "$CHAIN"
+    iptables -A "$CHAIN" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+    iptables -A "$CHAIN" -p tcp -s "$SOURCE/32" --dport "$PORT" -j ACCEPT
+    iptables -A "$CHAIN" -p tcp --dport "$PORT" -j DROP
+    iptables -A "$CHAIN" -j RETURN
+fi
+
+jump_count=$(iptables -S DOCKER-USER |
+    grep -Fxc -- "-A DOCKER-USER -j $CHAIN" || true)
+if [ "$jump_count" -ne 1 ]; then
+    while iptables -C DOCKER-USER -j "$CHAIN" 2>/dev/null; do
+        iptables -D DOCKER-USER -j "$CHAIN"
+    done
+    iptables -I DOCKER-USER 1 -j "$CHAIN"
+fi

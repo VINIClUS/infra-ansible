@@ -5,6 +5,16 @@
   gather_facts: true
   serial: 1
   roles:
+    - role: docker_ingress_allowlist
+      vars:
+        docker_ingress_allowlist_enabled: >-
+          {{ proxmox_mcp_service_ingress_allowlist_enabled }}
+        docker_ingress_allowlist_chain_name: PROXMOX-MCP-INGRESS
+        docker_ingress_allowlist_source_ipv4: >-
+          {{ proxmox_mcp_service_ingress_source_ipv4 }}
+        docker_ingress_allowlist_port: 3100
+      tags:
+        - proxmox_mcp_service
     - role: proxmox_mcp_service
       tags:
         - proxmox_mcp_service
