@@ -57,13 +57,56 @@ def test_compose_has_only_the_required_private_services_and_storage():
     assert "authentik_service_postgres_image" in compose
     assert 'authentik_service_private_address }}:9000:9000' in compose
     assert compose.count("healthcheck:") == 3
-    assert "/var/lib/postgresql/data" in compose
-    assert "/media" in compose
+    assert "authentik_postgresql_data:/var/lib/postgresql/data" in compose
+    assert compose.count("authentik_data:/data") == 2
+    assert "name: authentik-postgresql-data" in compose
+    assert "name: authentik-data" in compose
+    assert "{{ authentik_service_root }}/postgresql" not in compose
     assert "/blueprints/custom/proxmox-mcp.yaml" in compose
     assert "/var/run/docker.sock" not in compose
     assert "9443" not in compose
     assert "/mnt/infra-backups" not in compose
     assert "outpost" not in compose.lower()
+
+
+def test_blueprint_mount_is_traversable_read_only_and_contains_no_secret_values():
+    tasks = read("roles/authentik_service/tasks/main.yml")
+    compose = read("roles/authentik_service/templates/compose.yml.j2")
+
+    custom_dir = tasks.split('path: "{{ authentik_service_root }}/custom-blueprints"', 1)[1]
+    assert 'mode: "0755"' in custom_dir.split("- path:", 1)[0]
+    blueprint_copy = tasks.split("Install the reviewed custom Authentik blueprint", 1)[1]
+    blueprint_copy = blueprint_copy.split("Materialize the allowlisted", 1)[0]
+    assert 'mode: "0644"' in blueprint_copy
+    assert ":/blueprints/custom/proxmox-mcp.yaml:ro" in compose
+    assert "select('in', authentik_service_blueprint_content)" in tasks
+
+
+def test_discovery_uses_local_get_with_external_host_and_https_forwarding():
+    tasks = read("roles/authentik_service/tasks/main.yml")
+    discovery = tasks.split("Read application-specific OpenID discovery locally", 1)[1]
+    discovery = discovery.split("Validate application-specific issuer", 1)[0]
+
+    assert "method: GET" in discovery
+    assert "authentik_service_oidc_discovery_url" in discovery
+    assert "headers:" in discovery
+    assert 'Host: "{{ authentik_service_public_host }}"' in discovery
+    assert "X-Forwarded-Proto: https" in discovery
+
+
+def test_redirect_contract_allows_only_https_or_the_exact_loopback_callback():
+    tasks = read("roles/authentik_service/tasks/main.yml")
+
+    assert "http://127\\.0\\.0\\.1:31890/callback" in tasks
+    assert "https://[^*\\s]+" in tasks
+    assert "http://[^" not in tasks
+
+
+def test_private_ipv4_contract_bounds_every_octet():
+    tasks = read("roles/authentik_service/tasks/main.yml")
+
+    assert "authentik_service_private_address.split('.') | map('int') | max <= 255" in tasks
+    assert "authentik_service_private_address.split('.') | map('int') | min >= 0" in tasks
 
 
 def test_secrets_are_allowlisted_protected_and_bootstrap_is_one_time():

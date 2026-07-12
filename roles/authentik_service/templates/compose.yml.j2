@@ -8,7 +8,7 @@ services:
       POSTGRES_USER: authentik
       POSTGRES_PASSWORD: "${PG_PASS}"
     volumes:
-      - "{{ authentik_service_root }}/postgresql:/var/lib/postgresql/data"
+      - authentik_postgresql_data:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -d authentik -U authentik"]
       interval: 10s
@@ -32,7 +32,7 @@ services:
     ports:
       - "{{ authentik_service_private_address }}:9000:9000"
     volumes:
-      - "{{ authentik_service_root }}/media:/media"
+      - authentik_data:/data
     healthcheck:
       test: ["CMD", "ak", "healthcheck"]
       interval: 10s
@@ -55,7 +55,7 @@ services:
       postgres:
         condition: service_healthy
     volumes:
-      - "{{ authentik_service_root }}/media:/media"
+      - authentik_data:/data
       - >-
         {{ authentik_service_root }}/custom-blueprints/proxmox-mcp.yaml:/blueprints/custom/proxmox-mcp.yaml:ro
     healthcheck:
@@ -64,3 +64,9 @@ services:
       timeout: 5s
       retries: 10
       start_period: 30s
+
+volumes:
+  authentik_postgresql_data:
+    name: authentik-postgresql-data
+  authentik_data:
+    name: authentik-data

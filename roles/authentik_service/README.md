@@ -7,6 +7,10 @@ RFC1918 address supplied by `authentik_service_private_address`; port 9443 is
 not exposed. No container receives the Docker socket, no outpost is enabled,
 and no backup path is mounted.
 
+PostgreSQL and Authentik `/data` use the explicitly named Docker volumes
+`authentik-postgresql-data` and `authentik-data`. Compose preserves these fixed
+names when containers are recreated or release images change.
+
 The image references include an amd64 registry digest. Re-check them before a
 planned upgrade with `docker manifest inspect --verbose` and compare the amd64
 descriptor with `authentik_service_image` and
@@ -16,7 +20,9 @@ descriptor with `authentik_service_image` and
 
 Set `authentik_service_enabled: true`, the private address, the external HTTPS
 `authentik_service_public_url`, and one or more exact HTTPS
-`authentik_service_redirect_uris`. Run only:
+`authentik_service_redirect_uris`. The sole HTTP exception is the exact local
+bootstrap redirect `http://127.0.0.1:31890/callback`; wildcards are rejected.
+Run only:
 
 ```text
 ansible-playbook -i <inventory> playbooks/authentik-service.yml \
@@ -65,7 +71,10 @@ The reviewed idempotent (`state: present`) blueprint must contain:
 - an independently verified client contract that always uses PKCE S256.
 
 The role mounts the reviewed file read-only at
-`/blueprints/custom/proxmox-mcp.yaml`. It validates discovery returns issuer
+`/blueprints/custom/proxmox-mcp.yaml`. The host copy is root-owned `0644`
+because it contains contract YAML and `!Env` names only, never resolved secret
+values. It validates discovery over the private IP while sending the external
+Host and `X-Forwarded-Proto: https`, and requires the response issuer
 `<public-url>/application/o/proxmox-mcp/` and JWKS
 `<public-url>/application/o/proxmox-mcp/jwks/`.
 

@@ -25,13 +25,19 @@
         authentik_service_private_address is match(
           '^(10\.(?:[0-9]{1,3}\.){2}[0-9]{1,3}|192\.168\.(?:[0-9]{1,3}\.)[0-9]{1,3}|172\.(?:1[6-9]|2[0-9]|3[01])\.(?:[0-9]{1,3}\.)[0-9]{1,3})$'
         )
+      - authentik_service_private_address.split('.') | map('int') | max <= 255
+      - authentik_service_private_address.split('.') | map('int') | min >= 0
       - authentik_service_listen_port | int == 9000
       - authentik_service_public_url is match('^https://[^/*\s]+$')
+      - authentik_service_public_host == authentik_service_public_url | regex_replace('^https://', '')
       - authentik_service_application_slug == 'proxmox-mcp'
       - authentik_service_redirect_uris | length > 0
       - >-
         authentik_service_redirect_uris |
-        reject('match', '^https://[^*\s]+$') | list | length == 0
+        reject(
+          'match',
+          '^(?:https://[^*\s]+|http://127\.0\.0\.1:31890/callback)$'
+        ) | list | length == 0
       - authentik_service_blueprint_src | length > 0
       - authentik_service_blueprint_sha256 is match('^[0-9a-f]{64}$')
     fail_msg: >-
@@ -102,6 +108,9 @@
       - >-
         authentik_service_runtime_environment.values() |
         select('search', "[\r\n']") | list | length == 0
+      - >-
+        authentik_service_runtime_environment.values() |
+        select('in', authentik_service_blueprint_content) | list | length == 0
     fail_msg: >-
       Required Authentik environment values are missing or contain unsafe
       dotenv characters.
@@ -123,12 +132,8 @@
   loop:
     - path: "{{ authentik_service_root }}"
       mode: "0755"
-    - path: "{{ authentik_service_root }}/postgresql"
-      mode: "0700"
-    - path: "{{ authentik_service_root }}/media"
-      mode: "0750"
     - path: "{{ authentik_service_root }}/custom-blueprints"
-      mode: "0700"
+      mode: "0755"
     - path: "{{ authentik_service_config_path }}"
       mode: "0700"
     - path: "{{ authentik_service_bootstrap_marker | dirname }}"
@@ -140,7 +145,7 @@
     dest: "{{ authentik_service_root }}/custom-blueprints/proxmox-mcp.yaml"
     owner: root
     group: root
-    mode: "0600"
+    mode: "0644"
   no_log: true
 
 - name: Materialize the allowlisted Authentik environment
@@ -187,6 +192,9 @@
   ansible.builtin.uri:
     url: "{{ authentik_service_oidc_discovery_url }}"
     method: GET
+    headers:
+      Host: "{{ authentik_service_public_host }}"
+      X-Forwarded-Proto: https
     status_code: 200
     return_content: true
   register: authentik_service_oidc_discovery

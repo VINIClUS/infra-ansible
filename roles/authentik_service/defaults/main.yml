@@ -18,6 +18,8 @@ authentik_service_blueprint_sha256: ""
 authentik_service_bootstrap_marker: /var/lib/authentik-service/bootstrap-complete
 
 authentik_service_public_url: ""
+authentik_service_public_host: >-
+  {{ authentik_service_public_url | regex_replace('^https://', '') }}
 authentik_service_application_slug: proxmox-mcp
 authentik_service_oidc_issuer: >-
   {{ authentik_service_public_url }}/application/o/proxmox-mcp/
