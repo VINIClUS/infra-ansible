@@ -12,6 +12,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import urllib.parse
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -80,6 +81,10 @@ class RollbackFailed(RuntimeError):
     """The candidate deployment and its rollback both failed."""
 
 
+class RecoveryRequired(RuntimeError):
+    """A durable pending transaction requires a recovery-only invocation."""
+
+
 @dataclass(frozen=True)
 class Release:
     app_sha: str
@@ -109,6 +114,7 @@ class DeployState:
     inventory_sha: str | None = None
     last_failed: Release | None = None
     failure: str | None = None
+    pending: Release | None = None
 
 
 def _sha_argument(value: str) -> str:
@@ -204,8 +210,26 @@ def load_config(path: Path = CONFIG_PATH) -> DeployConfig:
     missing = [key for key in _CONFIG_KEYS if key not in values]
     if missing:
         raise ValueError("missing deployment config keys: " + ", ".join(missing))
-    if not re.fullmatch(r"https://[^\s]+", values["INFISICAL_DOMAIN"]):
-        raise ValueError("INFISICAL_DOMAIN must be an HTTPS URL")
+    parsed_domain = urllib.parse.urlsplit(values["INFISICAL_DOMAIN"])
+    try:
+        parsed_port = parsed_domain.port
+    except ValueError as error:
+        raise ValueError("INFISICAL_DOMAIN must be a clean HTTPS origin") from error
+    canonical_origin = urllib.parse.urlunsplit(
+        ("https", parsed_domain.netloc, "", "", "")
+    )
+    if (
+        parsed_domain.scheme != "https"
+        or not parsed_domain.hostname
+        or parsed_domain.username is not None
+        or parsed_domain.password is not None
+        or parsed_domain.path
+        or parsed_domain.query
+        or parsed_domain.fragment
+        or parsed_port is not None and not 1 <= parsed_port <= 65535
+        or values["INFISICAL_DOMAIN"] != canonical_origin
+    ):
+        raise ValueError("INFISICAL_DOMAIN must be a clean HTTPS origin")
     if (
         values["INFRA_INFISICAL_PROJECT_ID"]
         == values["MCP_INFISICAL_PROJECT_ID"]
@@ -338,30 +362,6 @@ def export_infisical_path(
     return _normalize_infisical_export(json.loads(raw))
 
 
-def fetch_app_main_sha(
-    deploy_key_path: str,
-    run: Callable[..., subprocess.CompletedProcess[str]],
-    base_env: Mapping[str, str],
-) -> str:
-    env = _base_child_env(base_env)
-    env["GIT_SSH_COMMAND"] = (
-        f"ssh -i {deploy_key_path} -o IdentitiesOnly=yes -o BatchMode=yes "
-        "-o StrictHostKeyChecking=yes -o UserKnownHostsFile=/root/.ssh/known_hosts"
-    )
-    output = _run_checked(
-        run,
-        ["git", "ls-remote", APP_REPO_URL, "refs/heads/main"],
-        env,
-    )
-    fields = output.split()
-    if len(fields) != 2 or fields[1] != "refs/heads/main":
-        raise ValueError("app remote did not resolve exactly one main ref")
-    sha = fields[0]
-    if not SHA_RE.fullmatch(sha):
-        raise ValueError("app main ref contained an invalid SHA")
-    return sha
-
-
 @contextmanager
 def temporary_deploy_key(value: str, runtime_dir: Path = RUNTIME_DIR):
     if not value or "\x00" in value:
@@ -380,6 +380,35 @@ def temporary_deploy_key(value: str, runtime_dir: Path = RUNTIME_DIR):
             os.unlink(path)
         except FileNotFoundError:
             pass
+
+
+def cleanup_stale_runtime_keys(
+    runtime_dir: Path = RUNTIME_DIR,
+    *,
+    expected_uid: int = 0,
+) -> None:
+    metadata = runtime_dir.lstat()
+    if (
+        not stat.S_ISDIR(metadata.st_mode)
+        or metadata.st_uid != expected_uid
+        or stat.S_IMODE(metadata.st_mode) != 0o700
+    ):
+        raise RecoveryRequired("MCP runtime directory is unsafe for key cleanup")
+    stale_entries = []
+    for entry in runtime_dir.iterdir():
+        if not entry.name.startswith("app-deploy-key."):
+            continue
+        entry_metadata = entry.lstat()
+        expected_mode = 0o644 if entry.name.endswith(".pub") else 0o600
+        if (
+            not stat.S_ISREG(entry_metadata.st_mode)
+            or entry_metadata.st_uid != expected_uid
+            or stat.S_IMODE(entry_metadata.st_mode) != expected_mode
+        ):
+            raise RecoveryRequired("stale runtime key has unsafe metadata")
+        stale_entries.append(entry)
+    for entry in stale_entries:
+        entry.unlink()
 
 
 @contextmanager
@@ -425,7 +454,7 @@ def prepare_app_checkout(
     deploy_key_path: str,
     run: Callable[..., subprocess.CompletedProcess[str]],
     base_env: Mapping[str, str],
-) -> tuple[str, bool]:
+) -> tuple[str, str, bool]:
     if not SHA_RE.fullmatch(requested_sha):
         raise ValueError("app SHA must be 40 lowercase hex characters")
     env = _base_child_env(base_env)
@@ -447,9 +476,32 @@ def prepare_app_checkout(
         raise ValueError("app checkout is dirty before update")
     _run_checked(
         run,
-        ["git", "-C", APP_REPO_ROOT, "fetch", "--force", "--prune", "origin", "main"],
+        [
+            "git",
+            "-C",
+            APP_REPO_ROOT,
+            "fetch",
+            "--force",
+            "--prune",
+            "origin",
+            "+refs/heads/main:refs/remotes/origin/main",
+        ],
         env,
     )
+    fetched_main = _run_checked(
+        run,
+        ["git", "-C", APP_REPO_ROOT, "rev-parse", "refs/remotes/origin/main"],
+        env,
+    )
+    fetch_head = _run_checked(
+        run, ["git", "-C", APP_REPO_ROOT, "rev-parse", "FETCH_HEAD"], env
+    )
+    if (
+        not SHA_RE.fullmatch(fetched_main)
+        or fetched_main != fetch_head
+        or requested_sha != fetched_main
+    ):
+        raise ValueError("requested SHA does not match the single fetched main ref")
     _run_checked(
         run, ["git", "-C", APP_REPO_ROOT, "checkout", "--detach", requested_sha], env
     )
@@ -461,7 +513,7 @@ def prepare_app_checkout(
             run, ["git", "-C", APP_REPO_ROOT, "status", "--porcelain"], env
         )
     )
-    return checkout_sha, dirty
+    return fetched_main, checkout_sha, dirty
 
 
 def prepare_controller_context(
@@ -640,6 +692,7 @@ def read_state(path: Path = STATE_PATH) -> DeployState:
         inventory_sha=payload.get("inventory_sha"),
         last_failed=_release_from_json(payload.get("last_failed")),
         failure=payload.get("failure"),
+        pending=_release_from_json(payload.get("pending")),
     )
 
 
@@ -660,6 +713,14 @@ def write_state(state: DeployState, path: Path = STATE_PATH) -> None:
             state_file.flush()
             os.fsync(state_file.fileno())
         os.replace(temporary_path, path)
+        directory_fd = os.open(
+            path.parent,
+            os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
+        )
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
     except BaseException:
         try:
             os.unlink(temporary_path)
@@ -677,6 +738,53 @@ def execute_with_rollback(
     state_path: Path = STATE_PATH,
 ) -> None:
     state = read_state(state_path)
+    if state.pending is not None:
+        if state.current is None:
+            raise RecoveryRequired(
+                "pending first deployment has no prior current release"
+            )
+        try:
+            deploy_runner(state.current)
+        except Exception as recovery_error:
+            write_state(
+                DeployState(
+                    current=state.current,
+                    previous=state.previous,
+                    infra_sha=infra_sha,
+                    inventory_sha=inventory_sha,
+                    last_failed=state.pending,
+                    failure="pending_deployment_recovery_failed",
+                    pending=state.pending,
+                ),
+                state_path,
+            )
+            raise RecoveryRequired("pending deployment recovery failed") from recovery_error
+        write_state(
+            DeployState(
+                current=state.current,
+                previous=state.previous,
+                infra_sha=infra_sha,
+                inventory_sha=inventory_sha,
+                last_failed=state.pending,
+                failure="pending_deployment_recovered",
+                pending=None,
+            ),
+            state_path,
+        )
+        raise RecoveryRequired("pending deployment recovered; rerun the release")
+
+    write_state(
+        DeployState(
+            current=state.current,
+            previous=state.previous,
+            infra_sha=infra_sha,
+            inventory_sha=inventory_sha,
+            last_failed=state.last_failed,
+            failure=None,
+            pending=candidate,
+        ),
+        state_path,
+    )
     try:
         deploy_runner(candidate)
     except Exception as deployment_error:
@@ -689,6 +797,7 @@ def execute_with_rollback(
                     inventory_sha=inventory_sha,
                     last_failed=candidate,
                     failure="initial_deployment_failed",
+                    pending=candidate,
                 ),
                 state_path,
             )
@@ -704,6 +813,7 @@ def execute_with_rollback(
                     inventory_sha=inventory_sha,
                     last_failed=candidate,
                     failure="deployment_failed_rollback_failed",
+                    pending=candidate,
                 ),
                 state_path,
             )
@@ -718,6 +828,7 @@ def execute_with_rollback(
                 inventory_sha=inventory_sha,
                 last_failed=candidate,
                 failure="deployment_failed_rollback_succeeded",
+                pending=None,
             ),
             state_path,
         )
@@ -728,6 +839,7 @@ def execute_with_rollback(
             previous=state.current if state.current != candidate else state.previous,
             infra_sha=infra_sha,
             inventory_sha=inventory_sha,
+            pending=None,
         ),
         state_path,
     )
@@ -792,6 +904,7 @@ def deploy_release(
     root_environment = os.environ if base_env is None else base_env
     environment = sanitize_root_environment(root_environment)
     with deployment_lock():
+        cleanup_stale_runtime_keys(RUNTIME_DIR)
         config = load_config()
         infra_export = export_infisical_path(
             config.domain,
@@ -804,8 +917,7 @@ def deploy_release(
         with temporary_deploy_key(
             infra_secrets["PROXMOX_MCP_DEPLOY_KEY"], RUNTIME_DIR
         ) as key_path:
-            main_sha = fetch_app_main_sha(key_path, run, environment)
-            checkout_sha, dirty = prepare_app_checkout(
+            main_sha, checkout_sha, dirty = prepare_app_checkout(
                 app_sha, key_path, run, environment
             )
             validate_release_request(

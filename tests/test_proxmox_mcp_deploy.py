@@ -195,6 +195,7 @@ def test_success_rotates_current_release_into_previous(tmp_path):
     assert state.current == release()
     assert state.previous == release(OTHER_SHA, OTHER_DIGEST)
     assert state.last_failed is None
+    assert state.pending is None
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
 
 
@@ -220,6 +221,7 @@ def test_failed_upgrade_rolls_back_previous_release_in_order(tmp_path):
     assert state.current == old
     assert state.last_failed == release()
     assert state.failure == "deployment_failed_rollback_succeeded"
+    assert state.pending is None
 
 
 def test_first_deployment_failure_records_failure_without_rollback(tmp_path):
@@ -241,6 +243,7 @@ def test_first_deployment_failure_records_failure_without_rollback(tmp_path):
     assert state.current is None
     assert state.last_failed == release()
     assert state.failure == "initial_deployment_failed"
+    assert state.pending == release()
 
 
 def test_rollback_failure_is_distinct_and_preserves_previous_state(tmp_path):
@@ -261,6 +264,86 @@ def test_rollback_failure_is_distinct_and_preserves_previous_state(tmp_path):
     assert state.current == old
     assert state.last_failed == release()
     assert state.failure == "deployment_failed_rollback_failed"
+    assert state.pending == release()
+
+
+def test_pending_transaction_is_durable_before_candidate_activation(tmp_path):
+    path = tmp_path / "state.json"
+    observed = []
+
+    def runner(candidate):
+        observed.append(deploy.read_state(path))
+        raise KeyboardInterrupt("simulated process crash")
+
+    with pytest.raises(KeyboardInterrupt):
+        deploy.execute_with_rollback(
+            release(),
+            runner,
+            infra_sha="c" * 40,
+            inventory_sha="d" * 40,
+            state_path=path,
+        )
+
+    assert observed[0].pending == release()
+    assert observed[0].current is None
+    assert deploy.read_state(path).pending == release()
+
+
+def test_existing_pending_transaction_recovers_prior_current_then_requires_rerun(tmp_path):
+    path = tmp_path / "state.json"
+    old = release(OTHER_SHA, OTHER_DIGEST)
+    deploy.write_state(
+        deploy.DeployState(current=old, pending=release()),
+        path,
+    )
+    calls = []
+
+    with pytest.raises(deploy.RecoveryRequired, match="recovered"):
+        deploy.execute_with_rollback(
+            release("1" * 40, "sha256:" + "1" * 64),
+            calls.append,
+            infra_sha="c" * 40,
+            inventory_sha="d" * 40,
+            state_path=path,
+        )
+
+    state = deploy.read_state(path)
+    assert calls == [old]
+    assert state.current == old
+    assert state.pending is None
+    assert state.failure == "pending_deployment_recovered"
+
+
+def test_first_ever_pending_transaction_fails_closed_without_activation(tmp_path):
+    path = tmp_path / "state.json"
+    deploy.write_state(deploy.DeployState(pending=release()), path)
+    calls = []
+
+    with pytest.raises(deploy.RecoveryRequired, match="no prior current"):
+        deploy.execute_with_rollback(
+            release(OTHER_SHA, OTHER_DIGEST),
+            calls.append,
+            infra_sha="c" * 40,
+            inventory_sha="d" * 40,
+            state_path=path,
+        )
+
+    assert calls == []
+    assert deploy.read_state(path).pending == release()
+
+
+def test_state_write_fsyncs_file_and_parent_directory(tmp_path, monkeypatch):
+    observed = []
+    real_fsync = deploy.os.fsync
+
+    def recording_fsync(descriptor):
+        observed.append(descriptor)
+        return real_fsync(descriptor)
+
+    monkeypatch.setattr(deploy.os, "fsync", recording_fsync)
+    deploy.write_state(deploy.DeployState(current=release()), tmp_path / "state.json")
+
+    assert len(observed) >= 2
 
 
 def test_state_reader_rejects_symlinks_and_non_private_modes(tmp_path):
@@ -352,6 +435,40 @@ def test_config_rejects_reusing_the_infra_project_or_machine_identity(tmp_path):
             deploy.load_config(path)
 
 
+@pytest.mark.parametrize(
+    "domain",
+    (
+        "http://infisical.example.test",
+        "https://user@infisical.example.test",
+        "https://infisical.example.test/api",
+        "https://infisical.example.test?query=yes",
+        "https://infisical.example.test#fragment",
+        "https://infisical.example.test/../api",
+    ),
+)
+def test_config_rejects_non_origin_infisical_domains(tmp_path, domain):
+    path = tmp_path / "deploy.env"
+    path.write_text(
+        "\n".join(
+            (
+                f"INFISICAL_DOMAIN={domain}",
+                "INFRA_INFISICAL_PROJECT_ID=infra-project",
+                "INFRA_INFISICAL_ENVIRONMENT=prod",
+                "INFRA_INFISICAL_CLIENT_ID=infra-client",
+                "INFRA_INFISICAL_CLIENT_SECRET=infra-secret",
+                "MCP_INFISICAL_PROJECT_ID=mcp-project",
+                "MCP_INFISICAL_ENVIRONMENT=prod",
+                "MCP_INFISICAL_CLIENT_ID=mcp-client",
+                "MCP_INFISICAL_CLIENT_SECRET=mcp-secret",
+            )
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="HTTPS origin"):
+        deploy.load_config(path)
+
+
 def test_infisical_exports_use_only_the_selected_identity_and_path():
     identity = deploy.InfisicalIdentity(
         project_id="project", environment="prod", client_id="client", client_secret="secret"
@@ -383,28 +500,54 @@ def test_infisical_exports_use_only_the_selected_identity_and_path():
     assert calls[1][0][calls[1][0].index("--projectId") + 1] == "project"
 
 
-def test_app_main_is_resolved_through_the_fixed_ssh_deploy_key_remote():
-    observed = {}
+def test_app_checkout_uses_one_explicit_main_refspec_and_compares_fetch_head():
+    calls = []
+    outputs = iter((deploy.APP_REPO_URL, "", "", SHA, SHA, "", SHA, ""))
 
     def fake_run(command, **kwargs):
-        observed["command"] = command
-        observed["env"] = kwargs["env"]
-        return subprocess.CompletedProcess(
-            command, 0, stdout=f"{SHA}\trefs/heads/main\n", stderr=""
-        )
+        calls.append((command, kwargs["env"]))
+        return subprocess.CompletedProcess(command, 0, stdout=next(outputs), stderr="")
 
-    assert deploy.fetch_app_main_sha("/run/deploy-key", fake_run, {}) == SHA
-    assert observed["command"] == [
+    assert deploy.prepare_app_checkout(SHA, "/run/deploy-key", fake_run, {}) == (
+        SHA,
+        SHA,
+        False,
+    )
+    commands = [command for command, _env in calls]
+    fetch = next(command for command in commands if "fetch" in command)
+    assert fetch == [
         "git",
-        "ls-remote",
-        deploy.APP_REPO_URL,
-        "refs/heads/main",
+        "-C",
+        deploy.APP_REPO_ROOT,
+        "fetch",
+        "--force",
+        "--prune",
+        "origin",
+        "+refs/heads/main:refs/remotes/origin/main",
     ]
-    assert "-i /run/deploy-key" in observed["env"]["GIT_SSH_COMMAND"]
-    assert "StrictHostKeyChecking=yes" in observed["env"]["GIT_SSH_COMMAND"]
-    assert "UserKnownHostsFile=/root/.ssh/known_hosts" in observed["env"][
-        "GIT_SSH_COMMAND"
-    ]
+    assert ["git", "-C", deploy.APP_REPO_ROOT, "rev-parse", "FETCH_HEAD"] in commands
+    checkout_index = commands.index(
+        ["git", "-C", deploy.APP_REPO_ROOT, "checkout", "--detach", SHA]
+    )
+    fetch_head_index = commands.index(
+        ["git", "-C", deploy.APP_REPO_ROOT, "rev-parse", "FETCH_HEAD"]
+    )
+    assert fetch_head_index < checkout_index
+    assert "StrictHostKeyChecking=yes" in calls[0][1]["GIT_SSH_COMMAND"]
+
+
+def test_app_checkout_rejects_changed_main_before_checkout():
+    calls = []
+    outputs = iter((deploy.APP_REPO_URL, "", "", OTHER_SHA, OTHER_SHA))
+
+    def fake_run(command, **kwargs):
+        calls.append(command)
+        return subprocess.CompletedProcess(command, 0, stdout=next(outputs), stderr="")
+
+    with pytest.raises(ValueError, match="fetched main"):
+        deploy.prepare_app_checkout(SHA, "/run/deploy-key", fake_run, {})
+
+    assert not any("checkout" in command for command in calls)
 
 
 def test_temporary_deploy_key_is_private_and_removed(tmp_path):
@@ -451,6 +594,37 @@ def test_temporary_mcp_ssh_key_pair_is_derived_and_removed(tmp_path):
     assert not public.exists()
 
 
+def test_stale_runtime_keys_are_removed_without_touching_unrelated_files(tmp_path):
+    tmp_path.chmod(0o700)
+    stale_private = tmp_path / "app-deploy-key.stale"
+    stale_public = tmp_path / "app-deploy-key.stale.pub"
+    unrelated = tmp_path / "keep-me"
+    stale_private.write_text("private", encoding="utf-8")
+    stale_private.chmod(0o600)
+    stale_public.write_text("public", encoding="utf-8")
+    stale_public.chmod(0o644)
+    unrelated.write_text("keep", encoding="utf-8")
+
+    deploy.cleanup_stale_runtime_keys(tmp_path, expected_uid=os.getuid())
+
+    assert not stale_private.exists()
+    assert not stale_public.exists()
+    assert unrelated.read_text(encoding="utf-8") == "keep"
+
+
+def test_stale_runtime_key_cleanup_rejects_symlinks(tmp_path):
+    tmp_path.chmod(0o700)
+    target = tmp_path / "target"
+    target.write_text("do not remove", encoding="utf-8")
+    stale = tmp_path / "app-deploy-key.stale"
+    stale.symlink_to(target)
+
+    with pytest.raises(deploy.RecoveryRequired):
+        deploy.cleanup_stale_runtime_keys(tmp_path, expected_uid=os.getuid())
+
+    assert target.read_text(encoding="utf-8") == "do not remove"
+
+
 def test_main_orchestration_uses_separate_secret_projects_and_cleans_key(monkeypatch):
     config = deploy.DeployConfig(
         domain="https://infisical.example.test",
@@ -490,13 +664,13 @@ def test_main_orchestration_uses_separate_secret_projects_and_cleans_key(monkeyp
         return {name: f"value-{name}" for name in deploy.MCP_RUNTIME_REQUIRED_KEYS}
 
     monkeypatch.setattr(deploy, "deployment_lock", fake_lock)
+    monkeypatch.setattr(deploy, "cleanup_stale_runtime_keys", lambda *_args: None)
     monkeypatch.setattr(deploy, "load_config", lambda: config)
     monkeypatch.setattr(deploy, "export_infisical_path", fake_export)
-    monkeypatch.setattr(deploy, "fetch_app_main_sha", lambda *_args: SHA)
     monkeypatch.setattr(deploy, "temporary_deploy_key", fake_key)
     monkeypatch.setattr(deploy, "temporary_mcp_ssh_key_pair", fake_ssh_key)
     monkeypatch.setattr(
-        deploy, "prepare_app_checkout", lambda *args: (SHA, False)
+        deploy, "prepare_app_checkout", lambda *args: (SHA, SHA, False)
     )
     monkeypatch.setattr(
         deploy, "prepare_controller_context", lambda *_args: ("c" * 40, "d" * 40)

@@ -56,6 +56,12 @@ Ansible `always` block. State is recorded at
 `/var/lib/proxmox-mcp-deploy/state.json` with mode 0600. A failed upgrade rolls
 back to the previous SHA and digest without removing the persistent Docker
 volume; a first deployment failure is recorded without attempting deletion.
+If the first deployment is interrupted or fails before a healthy release is
+recorded, the durable `pending` transaction is retained and subsequent runs
+raise `RecoveryRequired`. With no prior healthy `current` release there is no
+automatic rollback target; an operator must inspect the failed deployment and
+explicitly clear or repair the state before retrying. The deployer never
+silently deletes this evidence.
 
 This dispatch runs only `playbooks/proxmox-mcp-service.yml`, with limit
 `proxmox-mcp-lxc` and tag `proxmox_mcp_service`. It does not run Authentik,
