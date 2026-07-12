@@ -635,8 +635,6 @@ def build_playbook_invocation(
         "--extra-vars",
         "proxmox_mcp_service_release_source=infra_image",
         "--extra-vars",
-        f"proxmox_mcp_service_controller_repo_path={APP_REPO_ROOT}",
-        "--extra-vars",
         f"proxmox_mcp_service_ssh_public_key_file={public_key_path}",
         "--extra-vars",
         "proxmox_mcp_service_environment=production",

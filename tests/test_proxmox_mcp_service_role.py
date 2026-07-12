@@ -144,6 +144,7 @@ def test_production_compose_is_infrastructure_owned_and_hardened():
 
     assert "['git', 'controller_archive', 'infra_image']" in tasks
     assert "proxmox_mcp_service_release_source == 'infra_image'" in tasks
+    assert "proxmox_mcp_service_release_source != 'controller_archive' or" in tasks
     assert "when: proxmox_mcp_service_environment != 'production'" in tasks
     assert "src: compose.production.yml.j2" in tasks
     assert "dest: \"{{ proxmox_mcp_service_config_path }}/compose.production.yml\"" in tasks

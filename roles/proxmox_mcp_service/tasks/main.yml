@@ -23,7 +23,7 @@
         proxmox_mcp_service_environment != 'production' or
         proxmox_mcp_service_release_source == 'infra_image'
       - >-
-        proxmox_mcp_service_release_source == 'git' or
+        proxmox_mcp_service_release_source != 'controller_archive' or
         proxmox_mcp_service_controller_repo_path is match('^/[^\n]+$')
       - proxmox_mcp_service_release_root is match('^/[^\n]+$')
       - proxmox_mcp_service_current_path is match('^/[^\n]+$')
