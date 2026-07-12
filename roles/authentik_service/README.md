@@ -2,10 +2,12 @@
 
 This disabled-by-default role reconciles Authentik 2026.5.4 and PostgreSQL
 16-alpine on one Debian LXC. It accepts only one exact inventory host through
-`--limit` and only the `authentik_service` tag. Port 9000 binds only to the
-RFC1918 address supplied by `authentik_service_private_address`; port 9443 is
-not exposed. No container receives the Docker socket, no outpost is enabled,
-and no backup path is mounted.
+`--limit` and only the `authentik_service` tag. Port 9000 binds to loopback and
+LAN ingress is disabled by default. An RFC1918 address is accepted only when
+`authentik_service_ingress_allowlist_enabled` is true and the dedicated
+playbook applies `docker_ingress_allowlist` first for the edge proxy's exact
+source IPv4. Port 9443 is not exposed. No container receives the Docker socket,
+no outpost is enabled, and no backup path is mounted.
 
 PostgreSQL and Authentik `/data` use the explicitly named Docker volumes
 `authentik-postgresql-data` and `authentik-data`. Compose preserves these fixed

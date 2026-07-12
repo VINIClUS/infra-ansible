@@ -16,9 +16,13 @@ deployment may select `controller_archive`; the role then runs `git archive`
 for the exact 40-character commit and transfers only committed files. Local
 `.env`, `.broker`, `.git`, and other untracked files cannot enter the archive.
 
-The repository default binds port 3100 to loopback. Public/LAN binding is not
-implemented by this role until an explicit Nginx source and host firewall
-contract are available.
+The repository default binds port 3100 to loopback and ingress remains disabled
+by default. An RFC1918 bind is accepted only when
+`proxmox_mcp_service_ingress_allowlist_enabled` is true and the dedicated
+playbook applies `docker_ingress_allowlist` first with the edge proxy's exact
+source IPv4. The generated non-secret Compose interpolation file always sets
+`MCP_PUBLISH_ADDRESS`. `PROXMOX_MCP_IMAGE` is omitted for the preserved local
+build flow; production requires an explicit registry image pinned by digest.
 
 The deployed HTTP service receives only variables consumed by its runtime.
 Operator-only recovery inputs, OpenAI placeholders, lifecycle metadata, and

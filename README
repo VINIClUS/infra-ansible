@@ -49,3 +49,27 @@ Para usar Ansible sem instalar no host, construa o container local:
 ```powershell
 rtk docker build -t infra-ansible-tools:local -f tools\ansible\Dockerfile .
 ```
+
+## Publicacao Authentik e Proxmox MCP
+
+O fluxo publico e fail-closed e does not deploy por padrao. Os defaults dos
+servicos, do DNS e de `docker_ingress_allowlist` ficam desabilitados e os
+servicos escutam em loopback. O inventory privado deve fornecer os IPs
+reservados e habilitar cada contrato explicitamente.
+
+A ordem operacional e:
+
+1. reconciliar cada LXC dedicado com `playbooks/proxmox-mcp-service.yml` e
+   `playbooks/authentik-service.yml`; cada play aplica
+   `docker_ingress_allowlist` antes do servico e aceita somente o IPv4 do edge
+   na porta 3100 ou 9000;
+2. reconciliar `playbooks/edge-proxy-route.yml`, fornecendo
+   `CLOUDFLARE_ORIGIN_CA_CERT` e `CLOUDFLARE_ORIGIN_CA_KEY` pelo ambiente seguro
+   quando Authentik ou MCP estiver habilitado;
+3. reconciliar `playbooks/cloudflare-dns-records.yml` em localhost com
+   `CLOUDFLARE_API_TOKEN`; account ID, zone ID, and target IPv4 pertencem
+   somente ao inventory privado.
+
+Use sempre um `--limit` exato nos plays de servico e apenas a tag declarada no
+playbook dedicado. O role DNS nao remove nem sobrescreve conflitos, e o role de
+edge valida SANs e `nginx -t` antes de recarregar Nginx.
