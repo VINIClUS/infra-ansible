@@ -22,6 +22,9 @@
       - >-
         infra_ansible_deployer_mcp_repo_dest ==
         '/srv/proxmox-mcp-source'
+      - >-
+        infra_ansible_deployer_mcp_repo_url ==
+        'git@github.com:VINIClUS/ProxmoxMCP.git'
     fail_msg: >-
       The deployer requires Debian systemd and exact public and inventory SHAs
       at the fixed root-owned paths.

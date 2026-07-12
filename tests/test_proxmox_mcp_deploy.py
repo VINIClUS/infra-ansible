@@ -136,15 +136,36 @@ def test_missing_required_secret_fails_closed_without_values_in_error():
 
 def test_dirty_app_checkout_is_rejected_before_fetch():
     calls = []
+    outputs = iter((deploy.APP_REPO_URL + "\n", "modified\n"))
 
     def fake_run(command, **_kwargs):
         calls.append(command)
-        return subprocess.CompletedProcess(command, 0, stdout="modified\n", stderr="")
+        return subprocess.CompletedProcess(command, 0, stdout=next(outputs), stderr="")
 
     with pytest.raises(ValueError, match="dirty before update"):
         deploy.prepare_app_checkout(SHA, "/run/key", fake_run, {})
 
-    assert calls == [["git", "-C", deploy.APP_REPO_ROOT, "status", "--porcelain"]]
+    assert calls == [
+        ["git", "-C", deploy.APP_REPO_ROOT, "remote", "get-url", "origin"],
+        ["git", "-C", deploy.APP_REPO_ROOT, "status", "--porcelain"],
+    ]
+
+
+def test_conflicting_app_origin_is_rejected_before_fetching_or_using_the_key():
+    calls = []
+
+    def fake_run(command, **_kwargs):
+        calls.append(command)
+        return subprocess.CompletedProcess(
+            command, 0, stdout="git@attacker.invalid:repo.git\n", stderr=""
+        )
+
+    with pytest.raises(ValueError, match="fixed private repository"):
+        deploy.prepare_app_checkout(SHA, "/run/key", fake_run, {})
+
+    assert calls == [
+        ["git", "-C", deploy.APP_REPO_ROOT, "remote", "get-url", "origin"]
+    ]
 
 
 def test_success_rotates_current_release_into_previous(tmp_path):

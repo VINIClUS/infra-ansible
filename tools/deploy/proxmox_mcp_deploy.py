@@ -433,6 +433,13 @@ def prepare_app_checkout(
         f"ssh -i {deploy_key_path} -o IdentitiesOnly=yes -o BatchMode=yes "
         "-o StrictHostKeyChecking=yes -o UserKnownHostsFile=/root/.ssh/known_hosts"
     )
+    origin = _run_checked(
+        run,
+        ["git", "-C", APP_REPO_ROOT, "remote", "get-url", "origin"],
+        env,
+    )
+    if origin != APP_REPO_URL:
+        raise ValueError("app origin is not the fixed private repository")
     dirty_before = _run_checked(
         run, ["git", "-C", APP_REPO_ROOT, "status", "--porcelain"], env
     )

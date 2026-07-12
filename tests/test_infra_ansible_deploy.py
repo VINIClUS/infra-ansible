@@ -487,6 +487,13 @@ def test_role_installs_separate_mcp_deployer_identity_without_runtime_keys():
     assert defaults["infra_ansible_deployer_mcp_repo_dest"] == (
         "/srv/proxmox-mcp-source"
     )
+    assert defaults["infra_ansible_deployer_mcp_repo_url"] == (
+        "git@github.com:VINIClUS/ProxmoxMCP.git"
+    )
+    assert (
+        "infra_ansible_deployer_mcp_repo_url ==\n"
+        "        'git@github.com:VINIClUS/ProxmoxMCP.git'"
+    ) in tasks
     assert "PROXMOX_MCP_INFISICAL_UNIVERSAL_AUTH_CLIENT_ID" in tasks
     assert "PROXMOX_MCP_INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET" in tasks
     assert "dest: /usr/local/sbin/proxmox-mcp-deploy" in tasks
