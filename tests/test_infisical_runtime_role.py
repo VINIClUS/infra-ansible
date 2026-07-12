@@ -82,6 +82,10 @@ def test_accepts_path_associated_contracts_and_reports_only_counts(tmp_path):
     assert "PROXMOX_API_TOKEN_SECRET" not in output
     assert "OBJECT_STORAGE_ACCESS_KEY" not in output
     assert "OBJECT_STORAGE_SECRET_KEY" not in output
+    assert '"proxmox"' not in output
+    assert '"minio"' not in output
+    assert "/proxmox" not in output
+    assert "/minio" not in output
 
 
 @pytest.mark.parametrize(
