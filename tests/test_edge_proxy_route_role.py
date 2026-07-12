@@ -89,6 +89,33 @@ def test_defaults_pin_the_public_host_and_exact_controller_upstream():
         "http://{{ edge_proxy_route_controller_address }}:"
         "{{ edge_proxy_route_upstream_port }}"
     )
+    assert defaults["edge_proxy_route_routes"] == {
+        "semaphore": {
+            "enabled": True,
+            "host": "{{ edge_proxy_route_domain }}",
+            "upstream_address": "{{ edge_proxy_route_controller_address }}",
+            "upstream_port": 3000,
+        },
+        "authentik": {
+            "enabled": False,
+            "host": "auth.vinisantana.com",
+            "upstream_address": "",
+            "upstream_port": 9000,
+        },
+        "mcp": {
+            "enabled": False,
+            "host": "mcp.proxmox.vinisantana.com",
+            "upstream_address": "",
+            "upstream_port": 3100,
+        },
+    }
+    assert defaults["edge_proxy_route_origin_tls_enabled"] is False
+    assert defaults["edge_proxy_route_origin_certificate_env_name"] == (
+        "CLOUDFLARE_ORIGIN_CA_CERT"
+    )
+    assert defaults["edge_proxy_route_origin_private_key_env_name"] == (
+        "CLOUDFLARE_ORIGIN_CA_KEY"
+    )
 
 
 def test_transaction_orders_candidate_backup_install_validation_and_reload():
@@ -220,6 +247,10 @@ def test_managed_route_preserves_existing_unknown_host_default_fixture():
     managed = template.render(
         edge_proxy_route_domain="ansible.vinisantana.com",
         edge_proxy_route_upstream="http://10.0.0.42:3000",
+        edge_proxy_route_routes={
+            "authentik": {"enabled": False},
+            "mcp": {"enabled": False},
+        },
     )
     existing_default = """
 server {
@@ -237,6 +268,142 @@ server {
     assert "listen 80 default_server;" in combined
     assert "listen 443 ssl default_server;" in combined
     assert "return 404;" in combined
+
+
+def test_route_contracts_are_typed_fixed_and_require_tls_for_public_services():
+    tasks = read(f"{ROLE}/tasks/main.yml")
+
+    assert "edge_proxy_route_routes is mapping" in tasks
+    assert "edge_proxy_route_routes.keys() | list | sort == ['authentik', 'mcp', 'semaphore']" in tasks
+    assert "edge_proxy_route_routes[item].enabled is boolean" in tasks
+    assert "edge_proxy_route_routes.semaphore.host == 'ansible.vinisantana.com'" in tasks
+    assert "edge_proxy_route_routes.semaphore.upstream_port | int == 3000" in tasks
+    assert "edge_proxy_route_routes.authentik.host == 'auth.vinisantana.com'" in tasks
+    assert "edge_proxy_route_routes.authentik.upstream_port | int == 9000" in tasks
+    assert "edge_proxy_route_routes.mcp.host == 'mcp.proxmox.vinisantana.com'" in tasks
+    assert "edge_proxy_route_routes.mcp.upstream_port | int == 3100" in tasks
+    assert "edge_proxy_route_origin_tls_enabled | bool" in tasks
+
+
+def test_authentik_is_a_full_host_proxy_and_mcp_is_exact_method_and_path_scoped():
+    template = jinja2.Template(read(f"{ROLE}/templates/nginx-route.conf.j2"))
+    rendered = template.render(
+        edge_proxy_route_domain="ansible.vinisantana.com",
+        edge_proxy_route_upstream="http://10.0.0.42:3000",
+        edge_proxy_route_origin_certificate_path="/etc/nginx/tls/origin.pem",
+        edge_proxy_route_origin_private_key_path="/etc/nginx/tls/origin.key",
+        edge_proxy_route_routes={
+            "authentik": {
+                "enabled": True,
+                "host": "auth.vinisantana.com",
+                "upstream_address": "192.168.20.11",
+                "upstream_port": 9000,
+            },
+            "mcp": {
+                "enabled": True,
+                "host": "mcp.proxmox.vinisantana.com",
+                "upstream_address": "192.168.20.12",
+                "upstream_port": 3100,
+            },
+        },
+    )
+
+    assert "server_name auth.vinisantana.com;" in rendered
+    assert "location / {" in rendered
+    assert "proxy_pass http://192.168.20.11:9000;" in rendered
+    assert "server_name mcp.proxmox.vinisantana.com;" in rendered
+    assert "location = /mcp {" in rendered
+    assert "if ($request_method != POST) { return 404; }" in rendered
+    assert "location = /.well-known/oauth-protected-resource {" in rendered
+    assert "location = /.well-known/oauth-protected-resource/mcp {" in rendered
+    assert rendered.count("if ($request_method != GET) { return 404; }") == 2
+    assert "location / {\n        return 404;\n    }" in rendered
+    for expected in (
+        "proxy_set_header Host $host;",
+        "proxy_set_header X-Forwarded-Proto https;",
+        "proxy_buffering off;",
+        "proxy_request_buffering off;",
+    ):
+        assert rendered.count(expected) >= 4
+    assert "location = /health" not in rendered
+    assert "location /api" not in rendered.lower()
+
+
+def test_origin_ca_material_is_allowlisted_protected_and_exactly_validated_before_nginx():
+    tasks = load_yaml(f"{ROLE}/tasks/main.yml")
+    contract = read(f"{ROLE}/tasks/main.yml")
+    names = [task["name"] for task in tasks]
+
+    assert "lookup('ansible.builtin.env', edge_proxy_route_origin_certificate_env_name)" in contract
+    assert "lookup('ansible.builtin.env', edge_proxy_route_origin_private_key_env_name)" in contract
+    assert "edge_proxy_route_origin_certificate_env_name == 'CLOUDFLARE_ORIGIN_CA_CERT'" in contract
+    assert "edge_proxy_route_origin_private_key_env_name == 'CLOUDFLARE_ORIGIN_CA_KEY'" in contract
+    assert "no_log: true" in contract
+    materialize = task_named(tasks, "Materialize Cloudflare Origin CA certificate and key")
+    for item in materialize["loop"]:
+        assert item["owner"] == "root"
+        assert item["group"] == "root"
+        assert item["mode"] == "0600"
+    assert materialize["no_log"] is True
+    assert "openssl" in contract
+    assert "subjectAltName" in contract
+    assert "auth.vinisantana.com" in contract
+    assert "mcp.proxmox.vinisantana.com" in contract
+    assert names.index("Validate exact Cloudflare Origin CA SAN contract") < names.index(
+        "Render Nginx route candidate"
+    )
+    handlers = load_yaml(f"{ROLE}/handlers/main.yml")
+    assert handlers[0]["ansible.builtin.command"]["argv"] == ["nginx", "-t"]
+    assert names.index("Validate exact Cloudflare Origin CA SAN contract") < names.index(
+        "Install and verify managed Nginx route"
+    )
+
+
+def test_transaction_probes_optional_authentik_and_fail_closed_mcp_surface():
+    tasks = load_yaml(f"{ROLE}/tasks/main.yml")
+    transaction = task_named(tasks, "Install and verify managed Nginx route")
+    block = transaction["block"]
+    authentik = task_named(block, "Probe Authentik through its public Host")
+    metadata = task_named(block, "Probe MCP protected-resource metadata paths")
+    denied = task_named(block, "Prove MCP non-public methods and paths return 404")
+
+    assert authentik["when"] == "edge_proxy_route_routes.authentik.enabled | bool"
+    assert authentik["ansible.builtin.uri"]["headers"] == {
+        "Host": "auth.vinisantana.com"
+    }
+    assert authentik["ansible.builtin.uri"]["status_code"] == 200
+    assert metadata["when"] == "edge_proxy_route_routes.mcp.enabled | bool"
+    assert metadata["loop"] == [
+        "/.well-known/oauth-protected-resource",
+        "/.well-known/oauth-protected-resource/mcp",
+    ]
+    assert metadata["ansible.builtin.uri"]["method"] == "GET"
+    assert metadata["ansible.builtin.uri"]["status_code"] == 200
+    assert denied["when"] == "edge_proxy_route_routes.mcp.enabled | bool"
+    assert denied["loop"] == [
+        {"path": "/health", "method": "GET"},
+        {"path": "/api", "method": "GET"},
+        {"path": "/mcp", "method": "GET"},
+        {"path": "/.well-known/oauth-protected-resource", "method": "POST"},
+    ]
+    assert denied["ansible.builtin.uri"]["status_code"] == 404
+
+
+def test_readme_documents_fixed_profiles_fail_closed_paths_and_manual_origin_ca():
+    readme = read(f"{ROLE}/README.md")
+
+    for expected in (
+        "Semaphore",
+        "Authentik",
+        "POST /mcp",
+        "GET /.well-known/oauth-protected-resource",
+        "GET /.well-known/oauth-protected-resource/mcp",
+        "404",
+        "CLOUDFLARE_ORIGIN_CA_CERT",
+        "CLOUDFLARE_ORIGIN_CA_KEY",
+        "never generates",
+    ):
+        assert expected in readme
 
 
 def test_playbook_targets_only_edge_proxy_hosts_with_exact_role_tag():

@@ -24,10 +24,155 @@
         edge_proxy_route_upstream ==
         'http://' ~ edge_proxy_route_controller_address ~ ':3000'
       - edge_proxy_route_config_path is match('^/etc/nginx/.+\\.conf$')
+      - edge_proxy_route_routes is mapping
+      - edge_proxy_route_routes.keys() | list | sort == ['authentik', 'mcp', 'semaphore']
+      - edge_proxy_route_routes.semaphore.host == 'ansible.vinisantana.com'
+      - edge_proxy_route_routes.semaphore.upstream_address == edge_proxy_route_controller_address
+      - edge_proxy_route_routes.semaphore.upstream_port | int == 3000
+      - edge_proxy_route_routes.authentik.host == 'auth.vinisantana.com'
+      - edge_proxy_route_routes.authentik.upstream_port | int == 9000
+      - edge_proxy_route_routes.mcp.host == 'mcp.proxmox.vinisantana.com'
+      - edge_proxy_route_routes.mcp.upstream_port | int == 3100
+      - edge_proxy_route_origin_tls_enabled is boolean
+      - >-
+        (not edge_proxy_route_routes.authentik.enabled | bool and
+         not edge_proxy_route_routes.mcp.enabled | bool) or
+        edge_proxy_route_origin_tls_enabled | bool
+      - edge_proxy_route_origin_certificate_env_name == 'CLOUDFLARE_ORIGIN_CA_CERT'
+      - edge_proxy_route_origin_private_key_env_name == 'CLOUDFLARE_ORIGIN_CA_KEY'
+      - edge_proxy_route_origin_tls_directory == '/etc/nginx/tls'
+      - >-
+        edge_proxy_route_origin_certificate_path ==
+        '/etc/nginx/tls/vinisantana-origin-ca.pem'
+      - >-
+        edge_proxy_route_origin_private_key_path ==
+        '/etc/nginx/tls/vinisantana-origin-ca.key'
     fail_msg: >-
       The edge route requires ansible.vinisantana.com and an explicit stable
       controller IPv4 address on the pinned HTTP port 3000.
   tags: [edge_proxy_route_validate]
+
+- name: Validate typed edge proxy profiles
+  ansible.builtin.assert:
+    that:
+      - edge_proxy_route_routes[item] is mapping
+      - edge_proxy_route_routes[item].enabled is boolean
+      - edge_proxy_route_routes[item].host is string
+      - edge_proxy_route_routes[item].upstream_address is string
+      - edge_proxy_route_routes[item].upstream_port is integer
+      - >-
+        not edge_proxy_route_routes[item].enabled | bool or
+        edge_proxy_route_routes[item].upstream_address is
+        match('^(10\\.(?:[0-9]{1,3}\\.){2}[0-9]{1,3}|192\\.168\\.(?:[0-9]{1,3}\\.)[0-9]{1,3}|172\\.(?:1[6-9]|2[0-9]|3[01])\\.(?:[0-9]{1,3}\\.)[0-9]{1,3})$')
+      - >-
+        not edge_proxy_route_routes[item].enabled | bool or
+        edge_proxy_route_routes[item].upstream_address.split('.') |
+        map('int') | min >= 0
+      - >-
+        not edge_proxy_route_routes[item].enabled | bool or
+        edge_proxy_route_routes[item].upstream_address.split('.') |
+        map('int') | max <= 255
+    fail_msg: "Each enabled edge profile requires one exact RFC1918 upstream."
+  loop:
+    - semaphore
+    - authentik
+    - mcp
+  tags: [edge_proxy_route_validate]
+
+- name: Read allowlisted Cloudflare Origin CA material
+  ansible.builtin.set_fact:
+    edge_proxy_route_origin_certificate: >-
+      {{ lookup('ansible.builtin.env', edge_proxy_route_origin_certificate_env_name) }}
+    edge_proxy_route_origin_private_key: >-
+      {{ lookup('ansible.builtin.env', edge_proxy_route_origin_private_key_env_name) }}
+  when: edge_proxy_route_origin_tls_enabled | bool
+  no_log: true
+
+- name: Validate Cloudflare Origin CA material without logging it
+  ansible.builtin.assert:
+    that:
+      - edge_proxy_route_origin_certificate is match('^-----BEGIN CERTIFICATE-----')
+      - edge_proxy_route_origin_certificate is search('-----END CERTIFICATE-----\\s*$')
+      - edge_proxy_route_origin_private_key is match('^-----BEGIN (?:EC |RSA )?PRIVATE KEY-----')
+      - edge_proxy_route_origin_private_key is search('-----END (?:EC |RSA )?PRIVATE KEY-----\\s*$')
+    fail_msg: "Cloudflare Origin CA certificate or private key is missing or malformed."
+  when: edge_proxy_route_origin_tls_enabled | bool
+  no_log: true
+
+- name: Create protected Nginx Origin CA directory
+  ansible.builtin.file:
+    path: "{{ edge_proxy_route_origin_tls_directory }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  become: true
+  when: edge_proxy_route_origin_tls_enabled | bool
+
+- name: Materialize Cloudflare Origin CA certificate and key
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ item.dest }}"
+    owner: "{{ item.owner }}"
+    group: "{{ item.group }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - content: "{{ edge_proxy_route_origin_certificate }}"
+      dest: "{{ edge_proxy_route_origin_certificate_path }}"
+      owner: root
+      group: root
+      mode: "0600"
+    - content: "{{ edge_proxy_route_origin_private_key }}"
+      dest: "{{ edge_proxy_route_origin_private_key_path }}"
+      owner: root
+      group: root
+      mode: "0600"
+  become: true
+  when: edge_proxy_route_origin_tls_enabled | bool
+  no_log: true
+
+- name: Validate Cloudflare Origin CA private key
+  ansible.builtin.command:
+    argv:
+      - openssl
+      - pkey
+      - -in
+      - "{{ edge_proxy_route_origin_private_key_path }}"
+      - -noout
+      - -check
+  changed_when: false
+  become: true
+  when: edge_proxy_route_origin_tls_enabled | bool
+  no_log: true
+
+- name: Read Cloudflare Origin CA subject alternative names
+  ansible.builtin.command:
+    argv:
+      - openssl
+      - x509
+      - -in
+      - "{{ edge_proxy_route_origin_certificate_path }}"
+      - -noout
+      - -ext
+      - subjectAltName
+  register: edge_proxy_route_origin_san
+  changed_when: false
+  become: true
+  when: edge_proxy_route_origin_tls_enabled | bool
+  no_log: true
+
+- name: Validate exact Cloudflare Origin CA SAN contract
+  ansible.builtin.assert:
+    that:
+      - >-
+        edge_proxy_route_origin_san.stdout |
+        regex_findall('DNS:([^,\\s]+)') | sort ==
+        ['auth.vinisantana.com', 'mcp.proxmox.vinisantana.com']
+    fail_msg: >-
+      Cloudflare Origin CA SANs must be exactly auth.vinisantana.com and
+      mcp.proxmox.vinisantana.com; wildcards and additional names are rejected.
+  when: edge_proxy_route_origin_tls_enabled | bool
+  no_log: true
 
 - name: Render Nginx route candidate
   ansible.builtin.template:
@@ -120,6 +265,57 @@
         - edge_proxy_route_known_host_probe.content == 'pong'
       retries: "{{ edge_proxy_route_probe_retries }}"
       delay: "{{ edge_proxy_route_probe_delay }}"
+
+    - name: Probe Authentik through its public Host
+      ansible.builtin.uri:
+        url: http://127.0.0.1/-/health/ready/
+        headers:
+          Host: auth.vinisantana.com
+        status_code: 200
+        return_content: false
+      register: edge_proxy_route_authentik_probe
+      changed_when: false
+      until: edge_proxy_route_authentik_probe.status == 200
+      retries: "{{ edge_proxy_route_probe_retries }}"
+      delay: "{{ edge_proxy_route_probe_delay }}"
+      when: edge_proxy_route_routes.authentik.enabled | bool
+
+    - name: Probe MCP protected-resource metadata paths
+      ansible.builtin.uri:
+        url: "http://127.0.0.1{{ item }}"
+        method: GET
+        headers:
+          Host: mcp.proxmox.vinisantana.com
+        status_code: 200
+        return_content: false
+      loop:
+        - /.well-known/oauth-protected-resource
+        - /.well-known/oauth-protected-resource/mcp
+      register: edge_proxy_route_mcp_metadata_probe
+      changed_when: false
+      retries: "{{ edge_proxy_route_probe_retries }}"
+      delay: "{{ edge_proxy_route_probe_delay }}"
+      when: edge_proxy_route_routes.mcp.enabled | bool
+
+    - name: Prove MCP non-public methods and paths return 404
+      ansible.builtin.uri:
+        url: "http://127.0.0.1{{ item.path }}"
+        method: "{{ item.method }}"
+        headers:
+          Host: mcp.proxmox.vinisantana.com
+        status_code: 404
+        return_content: false
+      loop:
+        - path: /health
+          method: GET
+        - path: /api
+          method: GET
+        - path: /mcp
+          method: GET
+        - path: /.well-known/oauth-protected-resource
+          method: POST
+      changed_when: false
+      when: edge_proxy_route_routes.mcp.enabled | bool
 
     - name: Prove unknown Nginx Host remains explicit 404
       ansible.builtin.uri:

@@ -5,6 +5,30 @@ edge_proxy_route_upstream_port: 3000
 edge_proxy_route_upstream: >-
   http://{{ edge_proxy_route_controller_address }}:{{ edge_proxy_route_upstream_port }}
 
+edge_proxy_route_routes:
+  semaphore:
+    enabled: true
+    host: "{{ edge_proxy_route_domain }}"
+    upstream_address: "{{ edge_proxy_route_controller_address }}"
+    upstream_port: 3000
+  authentik:
+    enabled: false
+    host: auth.vinisantana.com
+    upstream_address: ""
+    upstream_port: 9000
+  mcp:
+    enabled: false
+    host: mcp.proxmox.vinisantana.com
+    upstream_address: ""
+    upstream_port: 3100
+
+edge_proxy_route_origin_tls_enabled: false
+edge_proxy_route_origin_certificate_env_name: CLOUDFLARE_ORIGIN_CA_CERT
+edge_proxy_route_origin_private_key_env_name: CLOUDFLARE_ORIGIN_CA_KEY
+edge_proxy_route_origin_tls_directory: /etc/nginx/tls
+edge_proxy_route_origin_certificate_path: /etc/nginx/tls/vinisantana-origin-ca.pem
+edge_proxy_route_origin_private_key_path: /etc/nginx/tls/vinisantana-origin-ca.key
+
 edge_proxy_route_config_path: /etc/nginx/conf.d/ansible.vinisantana.com.conf
 edge_proxy_route_candidate_path: "{{ edge_proxy_route_config_path }}.candidate"
 edge_proxy_route_restore_candidate_path: >-
