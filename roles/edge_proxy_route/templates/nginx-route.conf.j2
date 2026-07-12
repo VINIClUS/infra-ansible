@@ -18,7 +18,7 @@ server {
 {% if edge_proxy_route_routes.authentik.enabled %}
 
 server {
-    listen 80;
+    listen 127.0.0.1:80;
     listen 443 ssl;
     server_name {{ edge_proxy_route_routes.authentik.host }};
     ssl_certificate {{ edge_proxy_route_origin_certificate_path }};
@@ -40,7 +40,7 @@ server {
 {% if edge_proxy_route_routes.mcp.enabled %}
 
 server {
-    listen 80;
+    listen 127.0.0.1:80;
     listen 443 ssl;
     server_name {{ edge_proxy_route_routes.mcp.host }};
     ssl_certificate {{ edge_proxy_route_origin_certificate_path }};

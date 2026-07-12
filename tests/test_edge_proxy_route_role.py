@@ -329,6 +329,41 @@ def test_authentik_is_a_full_host_proxy_and_mcp_is_exact_method_and_path_scoped(
     assert "location /api" not in rendered.lower()
 
 
+def test_new_public_profiles_bind_plain_http_only_for_local_probes():
+    template = jinja2.Template(read(f"{ROLE}/templates/nginx-route.conf.j2"))
+    rendered = template.render(
+        edge_proxy_route_domain="ansible.vinisantana.com",
+        edge_proxy_route_upstream="http://10.0.0.42:3000",
+        edge_proxy_route_origin_certificate_path="/etc/nginx/tls/origin.pem",
+        edge_proxy_route_origin_private_key_path="/etc/nginx/tls/origin.key",
+        edge_proxy_route_routes={
+            "authentik": {
+                "enabled": True,
+                "host": "auth.vinisantana.com",
+                "upstream_address": "192.168.20.11",
+                "upstream_port": 9000,
+            },
+            "mcp": {
+                "enabled": True,
+                "host": "mcp.proxmox.vinisantana.com",
+                "upstream_address": "192.168.20.12",
+                "upstream_port": 3100,
+            },
+        },
+    )
+    blocks = rendered.split("server {")[1:]
+    semaphore = next(block for block in blocks if "server_name ansible.vinisantana.com;" in block)
+    authentik = next(block for block in blocks if "server_name auth.vinisantana.com;" in block)
+    mcp = next(block for block in blocks if "server_name mcp.proxmox.vinisantana.com;" in block)
+
+    assert "listen 80;" in semaphore
+    assert "listen 127.0.0.1:80;" not in semaphore
+    for public_profile in (authentik, mcp):
+        assert "listen 127.0.0.1:80;" in public_profile
+        assert "listen 80;" not in public_profile
+        assert "listen 443 ssl;" in public_profile
+
+
 def test_origin_ca_material_is_allowlisted_protected_and_exactly_validated_before_nginx():
     tasks = load_yaml(f"{ROLE}/tasks/main.yml")
     contract = read(f"{ROLE}/tasks/main.yml")
