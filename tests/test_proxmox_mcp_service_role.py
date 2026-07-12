@@ -187,6 +187,7 @@ def test_production_requires_exact_registry_runtime_and_private_bind_contracts()
     assert "proxmox_mcp_service_registry_config_dir ==\n        '/run/proxmox-mcp-registry'" in tasks
     assert "proxmox_mcp_service_environment != 'production' or" in tasks
     assert "match('^192\\.168\\.(?:[0-9]{1,3}\\.)[0-9]{1,3}$')" in tasks
+    assert "proxmox_mcp_service_config_path == '/etc/proxmox-mcp'" in tasks
     assert tasks.index("Validate narrow Proxmox MCP deployment contract") < tasks.index(
         "Remove the temporary registry configuration"
     )

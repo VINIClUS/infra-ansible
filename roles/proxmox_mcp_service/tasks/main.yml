@@ -28,6 +28,9 @@
       - proxmox_mcp_service_release_root is match('^/[^\n]+$')
       - proxmox_mcp_service_current_path is match('^/[^\n]+$')
       - proxmox_mcp_service_config_path is match('^/[^\n]+$')
+      - >-
+        proxmox_mcp_service_environment != 'production' or
+        proxmox_mcp_service_config_path == '/etc/proxmox-mcp'
       - proxmox_mcp_service_data_volume == 'proxmox_mcp_data'
       - proxmox_mcp_service_ingress_allowlist_enabled is boolean
       - >-
