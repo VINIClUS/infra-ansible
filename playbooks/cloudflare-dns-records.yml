@@ -1,0 +1,9 @@
+---
+- name: Reconcile public Authentik and Proxmox MCP DNS records
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  roles:
+    - role: cloudflare_dns_record
+      tags:
+        - cloudflare_dns_record

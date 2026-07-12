@@ -1,0 +1,13 @@
+---
+cloudflare_dns_record_enabled: false
+cloudflare_dns_record_api_url: https://api.cloudflare.com/client/v4
+cloudflare_dns_record_api_token_env_name: CLOUDFLARE_API_TOKEN
+cloudflare_dns_record_account_id: ""
+cloudflare_dns_record_zone_id: ""
+cloudflare_dns_record_target_ipv4: ""
+cloudflare_dns_record_names:
+  - auth.vinisantana.com
+  - mcp.proxmox.vinisantana.com
+cloudflare_dns_record_type: A
+cloudflare_dns_record_proxied: true
+cloudflare_dns_record_ttl: 1

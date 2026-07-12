@@ -35,3 +35,9 @@ proxmox_expected_templates:
   - tpl-almalinux-10-cloudinit
   - tpl-ubuntu-26-04-cloudinit
   - tpl-win11-24h2
+
+# Public DNS metadata belongs in private inventory; only the token is runtime.
+cloudflare_dns_record_enabled: false
+cloudflare_dns_record_account_id: ""
+cloudflare_dns_record_zone_id: ""
+cloudflare_dns_record_target_ipv4: ""

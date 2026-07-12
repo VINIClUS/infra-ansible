@@ -1,0 +1,129 @@
+---
+- name: Select exact Cloudflare DNS state
+  ansible.builtin.set_fact:
+    cloudflare_dns_record_name: "{{ cloudflare_dns_record_query.item }}"
+    cloudflare_dns_record_existing: >-
+      {{ cloudflare_dns_record_query.json.result |
+         selectattr('name', 'equalto', cloudflare_dns_record_query.item) | list }}
+  no_log: true
+
+- name: Reject conflicting Cloudflare DNS state
+  ansible.builtin.assert:
+    that:
+      - >-
+        cloudflare_dns_record_query.json.result | length ==
+        cloudflare_dns_record_existing | length
+      - cloudflare_dns_record_existing | length <= 1
+      - >-
+        cloudflare_dns_record_existing | length == 0 or
+        cloudflare_dns_record_existing[0].type == 'A'
+      - >-
+        cloudflare_dns_record_existing | length == 0 or
+        cloudflare_dns_record_existing[0].content == cloudflare_dns_record_target_ipv4
+    fail_msg: >-
+      Refusing to overwrite or delete conflicting Cloudflare DNS state. The
+      exact name must be absent or have one matching A record and target.
+  no_log: true
+
+- name: Create absent proxied Cloudflare DNS record
+  ansible.builtin.uri:
+    url: >-
+      {{ cloudflare_dns_record_api_url }}/zones/{{ cloudflare_dns_record_zone_id
+      }}/dns_records
+    method: POST
+    headers:
+      Authorization: "Bearer {{ cloudflare_dns_record_api_token }}"
+      Accept: application/json
+      Content-Type: application/json
+    body_format: json
+    body:
+      name: "{{ cloudflare_dns_record_name }}"
+      type: A
+      content: "{{ cloudflare_dns_record_target_ipv4 }}"
+      proxied: true
+      ttl: 1
+    return_content: true
+    status_code: 200
+    validate_certs: true
+  register: cloudflare_dns_record_create
+  when: cloudflare_dns_record_existing | length == 0
+  no_log: true
+
+- name: Validate created Cloudflare DNS response
+  ansible.builtin.assert:
+    that:
+      - cloudflare_dns_record_create.json.success is true
+    fail_msg: "Cloudflare did not confirm DNS record creation."
+  when: cloudflare_dns_record_existing | length == 0
+  no_log: true
+
+- name: Reconcile proxy fields on matching Cloudflare DNS record
+  ansible.builtin.uri:
+    url: >-
+      {{ cloudflare_dns_record_api_url }}/zones/{{ cloudflare_dns_record_zone_id
+      }}/dns_records/{{ cloudflare_dns_record_existing[0].id }}
+    method: PATCH
+    headers:
+      Authorization: "Bearer {{ cloudflare_dns_record_api_token }}"
+      Accept: application/json
+      Content-Type: application/json
+    body_format: json
+    body:
+      proxied: true
+      ttl: 1
+    return_content: true
+    status_code: 200
+    validate_certs: true
+  register: cloudflare_dns_record_patch
+  when: >-
+    cloudflare_dns_record_existing | length == 1 and
+    cloudflare_dns_record_existing[0].type == 'A' and
+    cloudflare_dns_record_existing[0].content == cloudflare_dns_record_target_ipv4 and
+    (not cloudflare_dns_record_existing[0].proxied | bool or
+     cloudflare_dns_record_existing[0].ttl | int != 1)
+  no_log: true
+
+- name: Validate reconciled Cloudflare DNS response
+  ansible.builtin.assert:
+    that:
+      - cloudflare_dns_record_patch.json.success is true
+    fail_msg: "Cloudflare did not confirm DNS record reconciliation."
+  when: >-
+    cloudflare_dns_record_existing | length == 1 and
+    cloudflare_dns_record_existing[0].type == 'A' and
+    cloudflare_dns_record_existing[0].content == cloudflare_dns_record_target_ipv4 and
+    (not cloudflare_dns_record_existing[0].proxied | bool or
+     cloudflare_dns_record_existing[0].ttl | int != 1)
+  no_log: true
+
+- name: Read back exact Cloudflare DNS record
+  ansible.builtin.uri:
+    url: >-
+      {{ cloudflare_dns_record_api_url }}/zones/{{ cloudflare_dns_record_zone_id
+      }}/dns_records?name={{ cloudflare_dns_record_name | urlencode }}&per_page=100
+    method: GET
+    headers:
+      Authorization: "Bearer {{ cloudflare_dns_record_api_token }}"
+      Accept: application/json
+    return_content: true
+    status_code: 200
+    validate_certs: true
+  register: cloudflare_dns_record_readback
+  changed_when: false
+  no_log: true
+
+- name: Verify reconciled Cloudflare DNS record
+  ansible.builtin.assert:
+    that:
+      - cloudflare_dns_record_readback.json.success is true
+      - cloudflare_dns_record_readback.json.result | length == 1
+      - cloudflare_dns_record_readback.json.result_info.total_count | int == 1
+      - cloudflare_dns_record_readback.json.result[0].name == cloudflare_dns_record_name
+      - cloudflare_dns_record_readback.json.result[0].type == 'A'
+      - >-
+        cloudflare_dns_record_readback.json.result[0].content ==
+        cloudflare_dns_record_target_ipv4
+      - cloudflare_dns_record_readback.json.result[0].proxied is true
+      - cloudflare_dns_record_readback.json.result[0].ttl | int == 1
+    fail_msg: "Cloudflare DNS readback did not match the exact proxied A contract."
+  no_log: true

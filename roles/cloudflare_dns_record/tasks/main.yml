@@ -1,0 +1,89 @@
+---
+- name: Validate Cloudflare DNS enable flag
+  ansible.builtin.assert:
+    that:
+      - cloudflare_dns_record_enabled is boolean
+    fail_msg: "cloudflare_dns_record_enabled must be a boolean."
+
+- name: Stop only the Cloudflare DNS role when it is disabled
+  ansible.builtin.meta: end_role
+  when: not cloudflare_dns_record_enabled | bool
+
+- name: Validate narrow Cloudflare DNS contract
+  ansible.builtin.assert:
+    that:
+      - inventory_hostname == 'localhost'
+      - ansible_connection == 'local'
+      - ansible_run_tags | list | sort == ['cloudflare_dns_record']
+      - cloudflare_dns_record_api_url == 'https://api.cloudflare.com/client/v4'
+      - cloudflare_dns_record_api_token_env_name == 'CLOUDFLARE_API_TOKEN'
+      - cloudflare_dns_record_account_id is string
+      - cloudflare_dns_record_account_id is match('^[0-9a-f]{32}$')
+      - cloudflare_dns_record_zone_id is string
+      - cloudflare_dns_record_zone_id is match('^[0-9a-f]{32}$')
+      - cloudflare_dns_record_target_ipv4 is string
+      - >-
+        cloudflare_dns_record_target_ipv4 is
+        match('^(?:0|[1-9][0-9]{0,2})(?:\.(?:0|[1-9][0-9]{0,2})){3}$')
+      - cloudflare_dns_record_target_ipv4.split('.') | map('int') | max <= 255
+      - cloudflare_dns_record_target_ipv4.split('.') | map('int') | min >= 0
+      - >-
+        cloudflare_dns_record_names ==
+        ['auth.vinisantana.com', 'mcp.proxmox.vinisantana.com']
+      - cloudflare_dns_record_type == 'A'
+      - cloudflare_dns_record_proxied is true
+      - cloudflare_dns_record_ttl is integer
+      - cloudflare_dns_record_ttl == 1
+    fail_msg: >-
+      Cloudflare DNS reconciliation requires localhost, exact inventory-owned
+      account/zone/target values, the narrow tag, and the two approved A names.
+
+- name: Read existing Cloudflare API token from the controller environment
+  ansible.builtin.set_fact:
+    cloudflare_dns_record_api_token: >-
+      {{ lookup('ansible.builtin.env', cloudflare_dns_record_api_token_env_name) }}
+  no_log: true
+
+- name: Validate Cloudflare API token without logging it
+  ansible.builtin.assert:
+    that:
+      - cloudflare_dns_record_api_token | length > 0
+      - cloudflare_dns_record_api_token is not search('[\r\n]')
+    fail_msg: "CLOUDFLARE_API_TOKEN is missing or malformed."
+  no_log: true
+
+- name: Read exact Cloudflare DNS names
+  ansible.builtin.uri:
+    url: >-
+      {{ cloudflare_dns_record_api_url }}/zones/{{ cloudflare_dns_record_zone_id
+      }}/dns_records?name={{ item | urlencode }}&per_page=100
+    method: GET
+    headers:
+      Authorization: "Bearer {{ cloudflare_dns_record_api_token }}"
+      Accept: application/json
+    return_content: true
+    status_code: 200
+    validate_certs: true
+  loop: "{{ cloudflare_dns_record_names }}"
+  register: cloudflare_dns_record_queries
+  changed_when: false
+  no_log: true
+
+- name: Validate exact Cloudflare DNS query responses
+  ansible.builtin.assert:
+    that:
+      - item.json is mapping
+      - item.json.success is true
+      - item.json.result is sequence
+      - item.json.result_info is mapping
+      - item.json.result_info.total_count | int == item.json.result | length
+      - item.json.result_info.total_pages | int <= 1
+    fail_msg: "Cloudflare returned an ambiguous or unsuccessful DNS listing."
+  loop: "{{ cloudflare_dns_record_queries.results }}"
+  no_log: true
+
+- name: Reconcile exact Cloudflare DNS records
+  ansible.builtin.include_tasks: reconcile.yml
+  loop: "{{ cloudflare_dns_record_queries.results }}"
+  loop_control:
+    loop_var: cloudflare_dns_record_query
