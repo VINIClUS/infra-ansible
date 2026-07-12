@@ -18,6 +18,12 @@ DIGEST = "sha256:" + "a" * 64
 OTHER_DIGEST = "sha256:" + "b" * 64
 
 
+def test_mcp_and_infrastructure_deployers_share_one_host_lock():
+    from tools.deploy import infra_ansible_deploy
+
+    assert deploy.LOCK_PATH == infra_ansible_deploy.LOCK_PATH
+
+
 def release(sha=SHA, digest=DIGEST):
     return deploy.Release(app_sha=sha, image_digest=digest)
 

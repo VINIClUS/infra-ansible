@@ -83,7 +83,7 @@ def test_mcp_dispatch_is_validated_hosted_then_uses_only_the_fixed_wrapper():
     assert deploy["runs-on"] == ["self-hosted", "linux", "x64", "ansible-prod"]
     assert deploy["environment"] == "production"
     assert deploy["concurrency"] == {
-        "group": "proxmox-mcp-production",
+        "group": "ansible-production",
         "cancel-in-progress": False,
     }
     assert not steps_using(deploy, "actions/checkout")
