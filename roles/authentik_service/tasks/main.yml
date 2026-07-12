@@ -1,0 +1,26 @@
+---
+- name: Validate Authentik service enable flag
+  ansible.builtin.assert:
+    that:
+      - authentik_service_enabled is boolean
+    fail_msg: "authentik_service_enabled must be a boolean."
+
+- name: Stop only the Authentik role when it is disabled
+  ansible.builtin.meta: end_role
+  when: not authentik_service_enabled | bool
+
+- name: Validate narrow Authentik deployment contract
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.os_family == 'Debian'
+      - authentik_service_resource_kind == 'lxc'
+      - ansible_limit is defined
+      - ansible_limit | trim == inventory_hostname
+      - ansible_play_hosts_all | length == 1
+      - ansible_play_hosts_all[0] == inventory_hostname
+      - ansible_run_tags | list | sort == ['authentik_service']
+      - authentik_service_blueprint_contract_verified | bool
+    fail_msg: >-
+      Authentik deployment requires Debian, LXC, one exact --limit host,
+      only the authentik_service tag, and a separately verified blueprint.
+

@@ -1,0 +1,16 @@
+---
+authentik_service_enabled: false
+authentik_service_resource_kind: lxc
+authentik_service_version: 2026.5.4
+
+authentik_service_image: >-
+  ghcr.io/goauthentik/server:2026.5.4@sha256:35036bf185ebd12480ef053d6db92082bce6cd1f9bd4c9f375b78d2180f3504d
+authentik_service_postgres_image: >-
+  docker.io/library/postgres:16-alpine@sha256:7a396fd264a2067788b6551122b50f162bf6136312c7fc9d74381cb92c648382
+authentik_service_private_address: ""
+authentik_service_listen_port: 9000
+
+authentik_service_root: /opt/authentik
+authentik_service_config_path: /etc/authentik
+authentik_service_blueprint_contract_verified: false
+

@@ -1,0 +1,10 @@
+---
+- name: Deploy the Authentik service
+  hosts: linux_guests
+  become: true
+  gather_facts: true
+  serial: 1
+  roles:
+    - role: authentik_service
+      tags:
+        - authentik_service
