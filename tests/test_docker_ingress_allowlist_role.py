@@ -63,6 +63,15 @@ def test_systemd_requires_docker_and_stop_or_disable_does_not_remove_rules():
     assert "state: stopped" not in tasks
     assert "enabled: false" not in tasks
     assert "state: absent" not in tasks
+    assert "ansible.builtin.service_facts" in tasks
+    assert "'docker.service' in ansible_facts.services" in tasks
+    parsed = load_yaml("roles/docker_ingress_allowlist/tasks/main.yml")
+    enable = next(task for task in parsed if task["name"] == "Enable persistent Docker ingress allowlist")
+    start = next(task for task in parsed if task["name"] == "Reconcile Docker ingress when Docker is installed")
+    assert "state" not in enable["ansible.builtin.systemd_service"]
+    assert enable["ansible.builtin.systemd_service"]["enabled"] is True
+    assert start["ansible.builtin.systemd_service"]["state"] == "started"
+    assert start["when"] == "'docker.service' in ansible_facts.services"
 
 
 def test_script_reconciles_only_its_chain_and_one_exact_docker_user_jump():
@@ -73,6 +82,8 @@ def test_script_reconciles_only_its_chain_and_one_exact_docker_user_jump():
     assert 'iptables -X' not in script
     assert 'iptables -P' not in script
     assert 'iptables -S DOCKER-USER' in script
+    assert 'first_rule=$(iptables -S DOCKER-USER | sed -n \'2p\')' in script
+    assert '"$first_rule" != "-A DOCKER-USER -j $CHAIN"' in script
     assert 'iptables -D DOCKER-USER -j "$CHAIN"' in script
     assert 'iptables -I DOCKER-USER 1 -j "$CHAIN"' in script
     assert '--ctstate ESTABLISHED,RELATED -j ACCEPT' in script

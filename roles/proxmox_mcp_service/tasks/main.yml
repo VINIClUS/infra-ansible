@@ -29,7 +29,11 @@
         proxmox_mcp_service_listen_address == '127.0.0.1' or
          (proxmox_mcp_service_ingress_allowlist_enabled | bool and
          proxmox_mcp_service_listen_address is
-         match('^(10\.(?:[0-9]{1,3}\.){2}[0-9]{1,3}|192\.168\.(?:[0-9]{1,3}\.)[0-9]{1,3}|172\.(?:1[6-9]|2[0-9]|3[01])\.(?:[0-9]{1,3}\.)[0-9]{1,3})$') and
+         match(
+           '^(10\.(?:[0-9]{1,3}\.){2}[0-9]{1,3}|' ~
+           '192\.168\.(?:[0-9]{1,3}\.)[0-9]{1,3}|' ~
+           '172\.(?:1[6-9]|2[0-9]|3[01])\.(?:[0-9]{1,3}\.)[0-9]{1,3})$'
+         ) and
          proxmox_mcp_service_listen_address.split('.') | map('int') | max <= 255 and
          proxmox_mcp_service_listen_address.split('.') | map('int') | min >= 0)
       - proxmox_mcp_service_listen_port | int == 3100
@@ -88,6 +92,12 @@
     name: "{{ proxmox_mcp_service_packages }}"
     state: present
     update_cache: true
+
+- name: Activate the Docker ingress allowlist before publishing MCP
+  ansible.builtin.systemd_service:
+    name: docker-ingress-allowlist.service
+    state: started
+  when: proxmox_mcp_service_ingress_allowlist_enabled | bool
 
 - name: Create persistent Proxmox MCP directories
   ansible.builtin.file:
@@ -175,8 +185,10 @@
     files:
       - compose.mcp.yml
     state: present
-    build: always
-    pull: never
+    build: >-
+      {{ 'never' if proxmox_mcp_service_image | length > 0 else 'always' }}
+    pull: >-
+      {{ 'always' if proxmox_mcp_service_image | length > 0 else 'never' }}
     wait: true
     wait_timeout: 120
 

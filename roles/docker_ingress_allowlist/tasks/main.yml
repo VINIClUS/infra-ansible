@@ -70,8 +70,16 @@
 - name: Apply pending Docker ingress systemd reload
   ansible.builtin.meta: flush_handlers
 
-- name: Reconcile and enable persistent Docker ingress allowlist
+- name: Read installed service units for safe first deployment
+  ansible.builtin.service_facts:
+
+- name: Enable persistent Docker ingress allowlist
+  ansible.builtin.systemd_service:
+    name: "{{ docker_ingress_allowlist_unit_name }}"
+    enabled: true
+
+- name: Reconcile Docker ingress when Docker is installed
   ansible.builtin.systemd_service:
     name: "{{ docker_ingress_allowlist_unit_name }}"
     state: started
-    enabled: true
+  when: "'docker.service' in ansible_facts.services"

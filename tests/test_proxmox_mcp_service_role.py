@@ -100,6 +100,11 @@ def test_private_bind_requires_allowlisting_and_production_image_requires_digest
     assert "proxmox_mcp_service_ingress_allowlist_enabled | bool" in tasks
     assert "proxmox_mcp_service_image is match('^[^\\s]+@sha256:[0-9a-f]{64}$')" in tasks
     assert "proxmox_mcp_service_environment != 'production'" in tasks
+    assert "'never' if proxmox_mcp_service_image | length > 0 else 'always'" in tasks
+    assert "'always' if proxmox_mcp_service_image | length > 0 else 'never'" in tasks
+    assert tasks.index("Install only the declared Proxmox MCP runtime packages") < tasks.index(
+        "Activate the Docker ingress allowlist before publishing MCP"
+    ) < tasks.index("Build and reconcile the Proxmox MCP Compose project")
 
 
 def test_playbook_applies_allowlist_before_the_mcp_service_with_one_narrow_tag():

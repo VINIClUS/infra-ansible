@@ -199,6 +199,9 @@ def test_role_reconciles_then_checks_health_and_slug_oidc_paths():
     assert "/application/o/proxmox-mcp/jwks/" in defaults
     assert "authentik_service_bootstrap_marker" in tasks
     assert "state: touch" in tasks
+    assert tasks.index("Install only the declared Authentik runtime packages") < tasks.index(
+        "Activate the Docker ingress allowlist before publishing Authentik"
+    ) < tasks.index("Reconcile the pinned Authentik Compose project")
     post_marker = tasks.split("Record bootstrap completion only after local validation", 1)[1]
     assert "authentik_service_bootstrap_pending: false" in post_marker
     assert "services:" in post_marker

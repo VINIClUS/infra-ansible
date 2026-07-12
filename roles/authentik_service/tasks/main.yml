@@ -126,6 +126,12 @@
     state: present
     update_cache: true
 
+- name: Activate the Docker ingress allowlist before publishing Authentik
+  ansible.builtin.systemd_service:
+    name: docker-ingress-allowlist.service
+    state: started
+  when: authentik_service_ingress_allowlist_enabled | bool
+
 - name: Create persistent Authentik directories
   ansible.builtin.file:
     path: "{{ item.path }}"

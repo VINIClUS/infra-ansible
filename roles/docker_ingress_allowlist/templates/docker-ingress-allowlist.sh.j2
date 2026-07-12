@@ -33,7 +33,9 @@ fi
 
 jump_count=$(iptables -S DOCKER-USER |
     grep -Fxc -- "-A DOCKER-USER -j $CHAIN" || true)
-if [ "$jump_count" -ne 1 ]; then
+first_rule=$(iptables -S DOCKER-USER | sed -n '2p')
+if [ "$jump_count" -ne 1 ] ||
+   [ "$first_rule" != "-A DOCKER-USER -j $CHAIN" ]; then
     while iptables -C DOCKER-USER -j "$CHAIN" 2>/dev/null; do
         iptables -D DOCKER-USER -j "$CHAIN"
     done
