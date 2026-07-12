@@ -3,7 +3,9 @@ import os
 import stat
 import subprocess
 import threading
+from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -67,6 +69,8 @@ def test_playbook_command_is_fixed_and_contains_no_secrets():
             "GHCR_READ_USERNAME": "registry-user",
             "GHCR_READ_TOKEN": "registry-secret-value",
         },
+        private_key_path="/run/mcp-key",
+        public_key_path="/run/mcp-key.pub",
         base_env={"PATH": "/tmp/untrusted", "ANSIBLE_CONFIG": "/tmp/bad"},
     )
 
@@ -84,6 +88,9 @@ def test_playbook_command_is_fixed_and_contains_no_secrets():
     assert "registry-secret-value" not in rendered
     assert child_env["PVE_HOST"] == "secret-runtime-value"
     assert child_env["GHCR_READ_TOKEN"] == "registry-secret-value"
+    assert command[command.index("--private-key") + 1] == "/run/mcp-key"
+    assert "proxmox_mcp_service_ssh_public_key_file=/run/mcp-key.pub" in command
+    assert "PVE_SSH_PUBLIC_KEY_FILE" not in child_env
     assert child_env["PATH"] == "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin"
     assert "ANSIBLE_CONFIG" not in child_env
 
@@ -94,6 +101,7 @@ def test_secret_allowlists_discard_unrelated_exports():
             "PROXMOX_MCP_DEPLOY_KEY": "key",
             "GHCR_READ_USERNAME": "user",
             "GHCR_READ_TOKEN": "token",
+            "PROXMOX_MCP_SSH_PRIVATE_KEY": "ssh-key",
             "CLOUDFLARE_API_TOKEN": "must-not-pass",
         },
         deploy.INFRA_REQUIRED_KEYS,
@@ -227,6 +235,20 @@ def test_rollback_failure_is_distinct_and_preserves_previous_state(tmp_path):
     assert state.failure == "deployment_failed_rollback_failed"
 
 
+def test_state_reader_rejects_symlinks_and_non_private_modes(tmp_path):
+    private = tmp_path / "private.json"
+    deploy.write_state(deploy.DeployState(current=release()), private)
+    private.chmod(0o644)
+    with pytest.raises(PermissionError, match="mode 0600"):
+        deploy.read_state(private)
+
+    private.chmod(0o600)
+    link = tmp_path / "state.json"
+    link.symlink_to(private)
+    with pytest.raises(OSError):
+        deploy.read_state(link)
+
+
 def test_duplicate_deployment_lock_is_rejected(tmp_path):
     lock = tmp_path / "deploy.lock"
     entered = threading.Event()
@@ -247,3 +269,222 @@ def test_duplicate_deployment_lock_is_rejected(tmp_path):
     finally:
         release_first.set()
         thread.join(timeout=1)
+
+
+def test_config_requires_separate_infra_and_mcp_machine_identities(tmp_path):
+    config_path = tmp_path / "deploy.env"
+    config_path.write_text(
+        "\n".join(
+            (
+                "INFISICAL_DOMAIN=https://infisical.example.test",
+                "INFRA_INFISICAL_PROJECT_ID=infra-project",
+                "INFRA_INFISICAL_ENVIRONMENT=prod",
+                "INFRA_INFISICAL_CLIENT_ID=infra-client",
+                "INFRA_INFISICAL_CLIENT_SECRET=infra-secret",
+                "MCP_INFISICAL_PROJECT_ID=mcp-project",
+                "MCP_INFISICAL_ENVIRONMENT=prod",
+                "MCP_INFISICAL_CLIENT_ID=mcp-client",
+                "MCP_INFISICAL_CLIENT_SECRET=mcp-secret",
+            )
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    config = deploy.load_config(config_path)
+    assert config.infra.project_id == "infra-project"
+    assert config.mcp.project_id == "mcp-project"
+    assert config.infra.client_id != config.mcp.client_id
+
+
+def test_config_rejects_reusing_the_infra_project_or_machine_identity(tmp_path):
+    values = {
+        "INFISICAL_DOMAIN": "https://infisical.example.test",
+        "INFRA_INFISICAL_PROJECT_ID": "infra-project",
+        "INFRA_INFISICAL_ENVIRONMENT": "prod",
+        "INFRA_INFISICAL_CLIENT_ID": "infra-client",
+        "INFRA_INFISICAL_CLIENT_SECRET": "infra-secret",
+        "MCP_INFISICAL_PROJECT_ID": "mcp-project",
+        "MCP_INFISICAL_ENVIRONMENT": "prod",
+        "MCP_INFISICAL_CLIENT_ID": "mcp-client",
+        "MCP_INFISICAL_CLIENT_SECRET": "mcp-secret",
+    }
+    for collision in ("project", "client"):
+        candidate = dict(values)
+        if collision == "project":
+            candidate["MCP_INFISICAL_PROJECT_ID"] = "infra-project"
+        else:
+            candidate["MCP_INFISICAL_CLIENT_ID"] = "infra-client"
+        path = tmp_path / f"{collision}.env"
+        path.write_text(
+            "".join(f"{key}={value}\n" for key, value in candidate.items()),
+            encoding="utf-8",
+        )
+        with pytest.raises(ValueError, match="must be separate"):
+            deploy.load_config(path)
+
+
+def test_infisical_exports_use_only_the_selected_identity_and_path():
+    identity = deploy.InfisicalIdentity(
+        project_id="project", environment="prod", client_id="client", client_secret="secret"
+    )
+    calls = []
+    results = iter(
+        (
+            subprocess.CompletedProcess([], 0, stdout="short-token\n", stderr=""),
+            subprocess.CompletedProcess(
+                [], 0, stdout='{"GHCR_READ_USERNAME":"reader"}', stderr=""
+            ),
+        )
+    )
+
+    def fake_run(command, **kwargs):
+        calls.append((command, kwargs))
+        return next(results)
+
+    exported = deploy.export_infisical_path(
+        "https://infisical.example.test", identity, "/proxmox-mcp-deploy", fake_run, {}
+    )
+
+    assert exported == {"GHCR_READ_USERNAME": "reader"}
+    assert calls[0][1]["env"]["INFISICAL_UNIVERSAL_AUTH_CLIENT_ID"] == "client"
+    assert calls[0][1]["env"]["INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET"] == "secret"
+    assert "secret" not in " ".join(calls[0][0])
+    assert "short-token" not in " ".join(calls[1][0])
+    assert calls[1][0][calls[1][0].index("--path") + 1] == "/proxmox-mcp-deploy"
+    assert calls[1][0][calls[1][0].index("--projectId") + 1] == "project"
+
+
+def test_app_main_is_resolved_through_the_fixed_ssh_deploy_key_remote():
+    observed = {}
+
+    def fake_run(command, **kwargs):
+        observed["command"] = command
+        observed["env"] = kwargs["env"]
+        return subprocess.CompletedProcess(
+            command, 0, stdout=f"{SHA}\trefs/heads/main\n", stderr=""
+        )
+
+    assert deploy.fetch_app_main_sha("/run/deploy-key", fake_run, {}) == SHA
+    assert observed["command"] == [
+        "git",
+        "ls-remote",
+        deploy.APP_REPO_URL,
+        "refs/heads/main",
+    ]
+    assert "-i /run/deploy-key" in observed["env"]["GIT_SSH_COMMAND"]
+    assert "StrictHostKeyChecking=yes" in observed["env"]["GIT_SSH_COMMAND"]
+    assert "UserKnownHostsFile=/root/.ssh/known_hosts" in observed["env"][
+        "GIT_SSH_COMMAND"
+    ]
+
+
+def test_temporary_deploy_key_is_private_and_removed(tmp_path):
+    observed = {}
+    runtime_dir = tmp_path / "runtime"
+    runtime_dir.mkdir(mode=0o700)
+
+    with deploy.temporary_deploy_key("private-key-material", runtime_dir) as key_path:
+        key = Path(key_path)
+        observed["path"] = key
+        assert key.read_text(encoding="utf-8") == "private-key-material\n"
+        assert stat.S_IMODE(key.stat().st_mode) == 0o600
+
+    assert not observed["path"].exists()
+
+
+def test_temporary_mcp_ssh_key_pair_is_derived_and_removed(tmp_path):
+    runtime_dir = tmp_path / "runtime"
+    runtime_dir.mkdir(mode=0o700)
+    observed = {}
+
+    def fake_run(command, **kwargs):
+        observed["command"] = command
+        assert stat.S_IMODE(Path(command[-1]).stat().st_mode) == 0o600
+        return subprocess.CompletedProcess(
+            command,
+            0,
+            stdout="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITest deploy\n",
+            stderr="",
+        )
+
+    with deploy.temporary_mcp_ssh_key_pair(
+        "private-ssh-key", fake_run, {}, runtime_dir
+    ) as (private_path, public_path):
+        private = Path(private_path)
+        public = Path(public_path)
+        assert private.exists()
+        assert public.exists()
+        assert stat.S_IMODE(private.stat().st_mode) == 0o600
+        assert stat.S_IMODE(public.stat().st_mode) == 0o644
+        assert observed["command"] == ["ssh-keygen", "-y", "-f", private_path]
+
+    assert not private.exists()
+    assert not public.exists()
+
+
+def test_main_orchestration_uses_separate_secret_projects_and_cleans_key(monkeypatch):
+    config = deploy.DeployConfig(
+        domain="https://infisical.example.test",
+        infra=deploy.InfisicalIdentity("infra", "prod", "infra-id", "infra-secret"),
+        mcp=deploy.InfisicalIdentity("mcp", "prod", "mcp-id", "mcp-secret"),
+    )
+    calls = []
+    key_active = {"value": False}
+
+    @contextmanager
+    def fake_lock(*_args, **_kwargs):
+        yield
+
+    @contextmanager
+    def fake_key(value, _runtime_dir):
+        assert value == "deploy-key"
+        key_active["value"] = True
+        try:
+            yield "/run/key"
+        finally:
+            key_active["value"] = False
+
+    @contextmanager
+    def fake_ssh_key(value, *_args):
+        assert value == "mcp-ssh-key"
+        yield "/run/mcp-key", "/run/mcp-key.pub"
+
+    def fake_export(_domain, identity, path, *_args):
+        calls.append((identity.project_id, path))
+        if identity == config.infra:
+            return {
+                "PROXMOX_MCP_DEPLOY_KEY": "deploy-key",
+                "GHCR_READ_USERNAME": "reader",
+                "GHCR_READ_TOKEN": "registry-and-api-token",
+                "PROXMOX_MCP_SSH_PRIVATE_KEY": "mcp-ssh-key",
+            }
+        return {name: f"value-{name}" for name in deploy.MCP_RUNTIME_REQUIRED_KEYS}
+
+    monkeypatch.setattr(deploy, "deployment_lock", fake_lock)
+    monkeypatch.setattr(deploy, "load_config", lambda: config)
+    monkeypatch.setattr(deploy, "export_infisical_path", fake_export)
+    monkeypatch.setattr(deploy, "fetch_app_main_sha", lambda *_args: SHA)
+    monkeypatch.setattr(deploy, "temporary_deploy_key", fake_key)
+    monkeypatch.setattr(deploy, "temporary_mcp_ssh_key_pair", fake_ssh_key)
+    monkeypatch.setattr(
+        deploy, "prepare_app_checkout", lambda *args: (SHA, False)
+    )
+    monkeypatch.setattr(
+        deploy, "prepare_controller_context", lambda *_args: ("c" * 40, "d" * 40)
+    )
+    monkeypatch.setattr(
+        deploy,
+        "execute_with_rollback",
+        lambda candidate, runner, **_kwargs: runner(candidate),
+    )
+
+    def fake_run(command, **kwargs):
+        assert key_active["value"]
+        assert kwargs["env"]["GHCR_READ_TOKEN"] == "registry-and-api-token"
+        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+    deploy.deploy_release(SHA, DIGEST, run=fake_run, base_env={"UNTRUSTED": "x"})
+
+    assert calls == [("infra", "/proxmox-mcp-deploy"), ("mcp", "/")]
+    assert not key_active["value"]

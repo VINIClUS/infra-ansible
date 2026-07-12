@@ -30,9 +30,16 @@ FIXED_LIMIT = "proxmox-mcp-lxc"
 FIXED_TAG = "proxmox_mcp_service"
 LOCK_PATH = "/run/proxmox-mcp-deploy/deploy.lock"
 STATE_PATH = Path("/var/lib/proxmox-mcp-deploy/state.json")
+CONFIG_PATH = Path("/etc/proxmox-mcp-deploy.env")
+RUNTIME_DIR = Path("/run/proxmox-mcp-deploy")
+APP_REPO_URL = "git@github.com:VINIClUS/ProxmoxMCP.git"
+INVENTORY_VALIDATOR = (
+    "/srv/infra-ansible-inventory/tests/Validate-InventoryScaffold.ps1"
+)
 
 INFRA_REQUIRED_KEYS = (
     "PROXMOX_MCP_DEPLOY_KEY",
+    "PROXMOX_MCP_SSH_PRIVATE_KEY",
     "GHCR_READ_USERNAME",
     "GHCR_READ_TOKEN",
 )
@@ -77,6 +84,21 @@ class RollbackFailed(RuntimeError):
 class Release:
     app_sha: str
     image_digest: str
+
+
+@dataclass(frozen=True)
+class InfisicalIdentity:
+    project_id: str
+    environment: str
+    client_id: str
+    client_secret: str
+
+
+@dataclass(frozen=True)
+class DeployConfig:
+    domain: str
+    infra: InfisicalIdentity
+    mcp: InfisicalIdentity
 
 
 @dataclass(frozen=True)
@@ -149,6 +171,65 @@ def sanitize_root_environment(
     return dict(sanitized)
 
 
+_CONFIG_KEYS = (
+    "INFISICAL_DOMAIN",
+    "INFRA_INFISICAL_PROJECT_ID",
+    "INFRA_INFISICAL_ENVIRONMENT",
+    "INFRA_INFISICAL_CLIENT_ID",
+    "INFRA_INFISICAL_CLIENT_SECRET",
+    "MCP_INFISICAL_PROJECT_ID",
+    "MCP_INFISICAL_ENVIRONMENT",
+    "MCP_INFISICAL_CLIENT_ID",
+    "MCP_INFISICAL_CLIENT_SECRET",
+)
+
+
+def load_config(path: Path = CONFIG_PATH) -> DeployConfig:
+    values: dict[str, str] = {}
+    for line_number, raw_line in enumerate(
+        path.read_text(encoding="utf-8").splitlines(), start=1
+    ):
+        if not raw_line or raw_line.startswith("#"):
+            continue
+        if "=" not in raw_line:
+            raise ValueError(f"invalid deployment config line {line_number}")
+        key, value = raw_line.split("=", 1)
+        if key not in _CONFIG_KEYS:
+            raise ValueError(f"unexpected deployment config key: {key}")
+        if key in values:
+            raise ValueError(f"duplicate deployment config key: {key}")
+        if not value or "\x00" in value or "\n" in value or "\r" in value:
+            raise ValueError(f"invalid deployment config value: {key}")
+        values[key] = value
+    missing = [key for key in _CONFIG_KEYS if key not in values]
+    if missing:
+        raise ValueError("missing deployment config keys: " + ", ".join(missing))
+    if not re.fullmatch(r"https://[^\s]+", values["INFISICAL_DOMAIN"]):
+        raise ValueError("INFISICAL_DOMAIN must be an HTTPS URL")
+    if (
+        values["INFRA_INFISICAL_PROJECT_ID"]
+        == values["MCP_INFISICAL_PROJECT_ID"]
+        or values["INFRA_INFISICAL_CLIENT_ID"]
+        == values["MCP_INFISICAL_CLIENT_ID"]
+    ):
+        raise ValueError("infra and MCP Infisical identities must be separate")
+    return DeployConfig(
+        domain=values["INFISICAL_DOMAIN"],
+        infra=InfisicalIdentity(
+            values["INFRA_INFISICAL_PROJECT_ID"],
+            values["INFRA_INFISICAL_ENVIRONMENT"],
+            values["INFRA_INFISICAL_CLIENT_ID"],
+            values["INFRA_INFISICAL_CLIENT_SECRET"],
+        ),
+        mcp=InfisicalIdentity(
+            values["MCP_INFISICAL_PROJECT_ID"],
+            values["MCP_INFISICAL_ENVIRONMENT"],
+            values["MCP_INFISICAL_CLIENT_ID"],
+            values["MCP_INFISICAL_CLIENT_SECRET"],
+        ),
+    )
+
+
 def allowlisted_secrets(
     exported: Mapping[str, object],
     required: Sequence[str],
@@ -165,6 +246,24 @@ def allowlisted_secrets(
                 raise RuntimeError(f"secret contains an invalid NUL byte: {name}")
             allowed[name] = value
     return allowed
+
+
+def _normalize_infisical_export(exported: object) -> dict[str, str]:
+    if isinstance(exported, dict):
+        return {str(key): str(value) for key, value in exported.items()}
+    if not isinstance(exported, list):
+        raise RuntimeError("Infisical export did not return an object or list")
+    normalized = {}
+    for item in exported:
+        if not isinstance(item, dict):
+            raise RuntimeError("Infisical export contains an invalid record")
+        key, value = item.get("key"), item.get("value")
+        if not isinstance(key, str) or not key or not isinstance(value, str):
+            raise RuntimeError("Infisical export contains an invalid record")
+        if key in normalized:
+            raise RuntimeError(f"Infisical export contains duplicate key: {key}")
+        normalized[key] = value
+    return normalized
 
 
 def _run_checked(
@@ -185,6 +284,142 @@ def _run_checked(
     return result.stdout.strip()
 
 
+def export_infisical_path(
+    domain: str,
+    identity: InfisicalIdentity,
+    secret_path: str,
+    run: Callable[..., subprocess.CompletedProcess[str]],
+    base_env: Mapping[str, str],
+) -> dict[str, str]:
+    if not re.fullmatch(r"/[A-Za-z0-9_/-]*", secret_path):
+        raise ValueError("Infisical path is invalid")
+    auth_env = _base_child_env(base_env)
+    auth_env.update(
+        {
+            "INFISICAL_UNIVERSAL_AUTH_CLIENT_ID": identity.client_id,
+            "INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET": identity.client_secret,
+        }
+    )
+    token = _run_checked(
+        run,
+        [
+            "infisical",
+            "login",
+            "--method=universal-auth",
+            "--silent",
+            "--plain",
+            "--domain",
+            domain,
+        ],
+        auth_env,
+    )
+    if not token:
+        raise RuntimeError("Infisical Universal Auth returned an empty token")
+    export_env = dict(auth_env)
+    export_env["INFISICAL_TOKEN"] = token
+    raw = _run_checked(
+        run,
+        [
+            "infisical",
+            "export",
+            "--silent",
+            "--domain",
+            domain,
+            "--projectId",
+            identity.project_id,
+            "--env",
+            identity.environment,
+            "--path",
+            secret_path,
+            "--format=json",
+        ],
+        export_env,
+    )
+    return _normalize_infisical_export(json.loads(raw))
+
+
+def fetch_app_main_sha(
+    deploy_key_path: str,
+    run: Callable[..., subprocess.CompletedProcess[str]],
+    base_env: Mapping[str, str],
+) -> str:
+    env = _base_child_env(base_env)
+    env["GIT_SSH_COMMAND"] = (
+        f"ssh -i {deploy_key_path} -o IdentitiesOnly=yes -o BatchMode=yes "
+        "-o StrictHostKeyChecking=yes -o UserKnownHostsFile=/root/.ssh/known_hosts"
+    )
+    output = _run_checked(
+        run,
+        ["git", "ls-remote", APP_REPO_URL, "refs/heads/main"],
+        env,
+    )
+    fields = output.split()
+    if len(fields) != 2 or fields[1] != "refs/heads/main":
+        raise ValueError("app remote did not resolve exactly one main ref")
+    sha = fields[0]
+    if not SHA_RE.fullmatch(sha):
+        raise ValueError("app main ref contained an invalid SHA")
+    return sha
+
+
+@contextmanager
+def temporary_deploy_key(value: str, runtime_dir: Path = RUNTIME_DIR):
+    if not value or "\x00" in value:
+        raise ValueError("deploy key is empty or invalid")
+    runtime_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd, path = tempfile.mkstemp(prefix="app-deploy-key.", dir=runtime_dir)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as key_file:
+            key_file.write(value.rstrip("\n") + "\n")
+            key_file.flush()
+            os.fsync(key_file.fileno())
+        yield path
+    finally:
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+
+
+@contextmanager
+def temporary_mcp_ssh_key_pair(
+    value: str,
+    run: Callable[..., subprocess.CompletedProcess[str]],
+    base_env: Mapping[str, str],
+    runtime_dir: Path = RUNTIME_DIR,
+):
+    with temporary_deploy_key(value, runtime_dir) as private_path:
+        public_path = private_path + ".pub"
+        try:
+            public_key = _run_checked(
+                run,
+                ["ssh-keygen", "-y", "-f", private_path],
+                _base_child_env(base_env),
+            )
+            if not re.fullmatch(
+                r"(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)) "
+                r"[A-Za-z0-9+/]+=*(?: [^\r\n]*)?",
+                public_key,
+            ):
+                raise ValueError("derived MCP SSH public key is invalid")
+            fd = os.open(
+                public_path,
+                os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_CLOEXEC,
+                0o644,
+            )
+            with os.fdopen(fd, "w", encoding="utf-8") as public_file:
+                public_file.write(public_key + "\n")
+                public_file.flush()
+                os.fsync(public_file.fileno())
+            yield private_path, public_path
+        finally:
+            try:
+                os.unlink(public_path)
+            except FileNotFoundError:
+                pass
+
+
 def prepare_app_checkout(
     requested_sha: str,
     deploy_key_path: str,
@@ -195,7 +430,8 @@ def prepare_app_checkout(
         raise ValueError("app SHA must be 40 lowercase hex characters")
     env = _base_child_env(base_env)
     env["GIT_SSH_COMMAND"] = (
-        f"ssh -i {deploy_key_path} -o IdentitiesOnly=yes -o BatchMode=yes"
+        f"ssh -i {deploy_key_path} -o IdentitiesOnly=yes -o BatchMode=yes "
+        "-o StrictHostKeyChecking=yes -o UserKnownHostsFile=/root/.ssh/known_hosts"
     )
     dirty_before = _run_checked(
         run, ["git", "-C", APP_REPO_ROOT, "status", "--porcelain"], env
@@ -221,6 +457,93 @@ def prepare_app_checkout(
     return checkout_sha, dirty
 
 
+def prepare_controller_context(
+    run: Callable[..., subprocess.CompletedProcess[str]],
+    base_env: Mapping[str, str],
+) -> tuple[str, str]:
+    env = _base_child_env(base_env)
+    if _run_checked(
+        run, ["git", "-C", INFRA_REPO_ROOT, "status", "--porcelain"], env
+    ):
+        raise ValueError("infra checkout is dirty")
+    _run_checked(
+        run,
+        ["git", "-C", INFRA_REPO_ROOT, "fetch", "--force", "--prune", "origin", "main"],
+        env,
+    )
+    infra_sha = _run_checked(
+        run, ["git", "-C", INFRA_REPO_ROOT, "rev-parse", "HEAD"], env
+    )
+    infra_main_sha = _run_checked(
+        run, ["git", "-C", INFRA_REPO_ROOT, "rev-parse", "origin/main"], env
+    )
+    if not SHA_RE.fullmatch(infra_sha) or infra_sha != infra_main_sha:
+        raise ValueError("installed infra checkout is not current main")
+
+    inventory_env = dict(env)
+    inventory_env["GIT_SSH_COMMAND"] = (
+        "ssh -i /etc/infra-ansible-deploy/inventory-deploy-key "
+        "-o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes "
+        "-o UserKnownHostsFile=/root/.ssh/known_hosts"
+    )
+    if _run_checked(
+        run,
+        ["git", "-C", INVENTORY_REPO_ROOT, "status", "--porcelain"],
+        inventory_env,
+    ):
+        raise ValueError("inventory checkout is dirty")
+    _run_checked(
+        run,
+        [
+            "git",
+            "-C",
+            INVENTORY_REPO_ROOT,
+            "fetch",
+            "--force",
+            "--prune",
+            "origin",
+            "main",
+        ],
+        inventory_env,
+    )
+    _run_checked(
+        run,
+        [
+            "git",
+            "-C",
+            INVENTORY_REPO_ROOT,
+            "checkout",
+            "--detach",
+            "origin/main",
+        ],
+        inventory_env,
+    )
+    inventory_sha = _run_checked(
+        run, ["git", "-C", INVENTORY_REPO_ROOT, "rev-parse", "HEAD"], inventory_env
+    )
+    if not SHA_RE.fullmatch(inventory_sha):
+        raise ValueError("inventory checkout did not resolve to an exact SHA")
+    if _run_checked(
+        run,
+        ["git", "-C", INVENTORY_REPO_ROOT, "status", "--porcelain"],
+        inventory_env,
+    ):
+        raise ValueError("inventory checkout is dirty after update")
+    _run_checked(
+        run,
+        ["pwsh", "-NoProfile", "-File", INVENTORY_VALIDATOR],
+        inventory_env,
+        cwd=INVENTORY_REPO_ROOT,
+    )
+    _run_checked(
+        run,
+        ["ansible-inventory", "-i", FIXED_INVENTORY, "--list"],
+        inventory_env,
+        cwd=INFRA_REPO_ROOT,
+    )
+    return infra_sha, inventory_sha
+
+
 def build_playbook_invocation(
     release: Release,
     *,
@@ -228,6 +551,8 @@ def build_playbook_invocation(
     inventory_sha: str,
     runtime_secrets: Mapping[str, str],
     registry_secrets: Mapping[str, str],
+    private_key_path: str,
+    public_key_path: str,
     base_env: Mapping[str, str],
 ) -> tuple[list[str], dict[str, str]]:
     validate_release_request(
@@ -244,12 +569,16 @@ def build_playbook_invocation(
         FIXED_LIMIT,
         "--tags",
         FIXED_TAG,
+        "--private-key",
+        private_key_path,
         "--extra-vars",
         f"proxmox_mcp_service_repo_ref={release.app_sha}",
         "--extra-vars",
         "proxmox_mcp_service_release_source=controller_archive",
         "--extra-vars",
         f"proxmox_mcp_service_controller_repo_path={APP_REPO_ROOT}",
+        "--extra-vars",
+        f"proxmox_mcp_service_ssh_public_key_file={public_key_path}",
         "--extra-vars",
         "proxmox_mcp_service_environment=production",
         "--extra-vars",
@@ -280,7 +609,21 @@ def _release_from_json(value: object) -> Release | None:
 def read_state(path: Path = STATE_PATH) -> DeployState:
     if not path.exists():
         return DeployState()
-    payload = json.loads(path.read_text(encoding="utf-8"))
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        metadata = os.fstat(descriptor)
+        if not stat.S_ISREG(metadata.st_mode):
+            raise PermissionError("deployment state must be a regular file")
+        if metadata.st_uid != os.geteuid():
+            raise PermissionError("deployment state has an unexpected owner")
+        if stat.S_IMODE(metadata.st_mode) != 0o600:
+            raise PermissionError("deployment state must have mode 0600")
+        with os.fdopen(descriptor, "r", encoding="utf-8") as state_file:
+            descriptor = -1
+            payload = json.load(state_file)
+    finally:
+        if descriptor >= 0:
+            os.close(descriptor)
     if not isinstance(payload, dict) or payload.get("version") != 1:
         raise ValueError("unsupported deployment state")
     return DeployState(
@@ -431,13 +774,81 @@ def deployment_lock(path: str = LOCK_PATH, *, expected_uid: int = 0):
         os.close(runtime_fd)
 
 
+def deploy_release(
+    app_sha: str,
+    image_digest: str,
+    *,
+    run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+    base_env: MutableMapping[str, str] | None = None,
+) -> None:
+    validate_release_request(app_sha, image_digest, app_sha, app_sha, False)
+    root_environment = os.environ if base_env is None else base_env
+    environment = sanitize_root_environment(root_environment)
+    with deployment_lock():
+        config = load_config()
+        infra_export = export_infisical_path(
+            config.domain,
+            config.infra,
+            "/proxmox-mcp-deploy",
+            run,
+            environment,
+        )
+        infra_secrets = allowlisted_secrets(infra_export, INFRA_REQUIRED_KEYS)
+        with temporary_deploy_key(
+            infra_secrets["PROXMOX_MCP_DEPLOY_KEY"], RUNTIME_DIR
+        ) as key_path:
+            main_sha = fetch_app_main_sha(key_path, run, environment)
+            checkout_sha, dirty = prepare_app_checkout(
+                app_sha, key_path, run, environment
+            )
+            validate_release_request(
+                app_sha, image_digest, main_sha, checkout_sha, dirty
+            )
+            infra_sha, inventory_sha = prepare_controller_context(run, environment)
+            mcp_export = export_infisical_path(
+                config.domain, config.mcp, "/", run, environment
+            )
+            runtime_secrets = allowlisted_secrets(
+                mcp_export,
+                MCP_RUNTIME_REQUIRED_KEYS,
+                MCP_RUNTIME_OPTIONAL_KEYS,
+            )
+            registry_secrets = {
+                key: infra_secrets[key]
+                for key in ("GHCR_READ_USERNAME", "GHCR_READ_TOKEN")
+            }
+            with temporary_mcp_ssh_key_pair(
+                infra_secrets["PROXMOX_MCP_SSH_PRIVATE_KEY"],
+                run,
+                environment,
+                RUNTIME_DIR,
+            ) as (private_key_path, public_key_path):
+
+                def deploy_runner(candidate: Release) -> None:
+                    command, child_env = build_playbook_invocation(
+                        candidate,
+                        infra_sha=infra_sha,
+                        inventory_sha=inventory_sha,
+                        runtime_secrets=runtime_secrets,
+                        registry_secrets=registry_secrets,
+                        private_key_path=private_key_path,
+                        public_key_path=public_key_path,
+                        base_env=environment,
+                    )
+                    _run_checked(run, command, child_env, cwd=INFRA_REPO_ROOT)
+
+                execute_with_rollback(
+                    Release(app_sha, image_digest),
+                    deploy_runner,
+                    infra_sha=infra_sha,
+                    inventory_sha=inventory_sha,
+                )
+
+
 def main(argv: Sequence[str] | None = None) -> int:
-    # The orchestration boundary is installed only after its controller-side
-    # identities and repository contracts have been configured by Ansible.
     arguments = parse_args(argv)
-    raise RuntimeError(
-        f"deployer bootstrap is incomplete for {arguments.app_sha}; refusing deployment"
-    )
+    deploy_release(arguments.app_sha, arguments.image_digest)
+    return 0
 
 
 if __name__ == "__main__":

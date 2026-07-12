@@ -39,10 +39,19 @@
       - proxmox_mcp_service_listen_port | int == 3100
       - >-
         proxmox_mcp_service_image == '' or
-        proxmox_mcp_service_image is match('^[^\s]+@sha256:[0-9a-f]{64}$')
+        proxmox_mcp_service_image is
+        match(
+          '^ghcr\.io/viniclus/proxmox-mcp-broker@sha256:[0-9a-f]{64}$'
+        )
       - >-
         proxmox_mcp_service_environment != 'production' or
-        proxmox_mcp_service_image is match('^[^\s]+@sha256:[0-9a-f]{64}$')
+        proxmox_mcp_service_image is
+        match(
+          '^ghcr\.io/viniclus/proxmox-mcp-broker@sha256:[0-9a-f]{64}$'
+        )
+      - >-
+        proxmox_mcp_service_image_repository ==
+        'ghcr.io/viniclus/proxmox-mcp-broker'
       - proxmox_mcp_service_ssh_public_key_file | length > 0
       - ansible_limit is defined
       - ansible_limit | trim == inventory_hostname
@@ -74,6 +83,26 @@
         proxmox_mcp_service_runtime_environment.values() |
         select('search', '[\r\n]') | list | length == 0
     fail_msg: "Required Proxmox MCP runtime values are missing or contain newlines."
+  no_log: true
+
+- name: Read private registry credentials from the controller environment
+  ansible.builtin.set_fact:
+    proxmox_mcp_service_registry_username: >-
+      {{ lookup('ansible.builtin.env', 'GHCR_READ_USERNAME') }}
+    proxmox_mcp_service_registry_token: >-
+      {{ lookup('ansible.builtin.env', 'GHCR_READ_TOKEN') }}
+  when: proxmox_mcp_service_image | length > 0
+  no_log: true
+
+- name: Validate private registry credentials without disclosing them
+  ansible.builtin.assert:
+    that:
+      - proxmox_mcp_service_registry_username | length > 0
+      - proxmox_mcp_service_registry_username is not search('[\r\n]')
+      - proxmox_mcp_service_registry_token | length > 0
+      - proxmox_mcp_service_registry_token is not search('[\r\n]')
+    fail_msg: Private GHCR read credentials are missing or invalid.
+  when: proxmox_mcp_service_image | length > 0
   no_log: true
 
 - name: Validate the controller bootstrap key is public
@@ -111,6 +140,15 @@
       mode: "0755"
     - path: "{{ proxmox_mcp_service_config_path }}"
       mode: "0700"
+
+- name: Create the temporary registry configuration directory
+  ansible.builtin.file:
+    path: "{{ proxmox_mcp_service_registry_config_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  when: proxmox_mcp_service_image | length > 0
 
 - name: Check out the exact Proxmox MCP release
   ansible.builtin.git:
@@ -178,19 +216,129 @@
 - name: Apply pending systemd unit reloads
   ansible.builtin.meta: flush_handlers
 
-- name: Build and reconcile the Proxmox MCP Compose project
+- name: Authenticate only for the private MCP image pull
+  when: proxmox_mcp_service_image | length > 0
+  block:
+    - name: Authenticate to GHCR with the read-only credential
+      community.docker.docker_login:
+        registry_url: ghcr.io
+        username: "{{ proxmox_mcp_service_registry_username }}"
+        password: "{{ proxmox_mcp_service_registry_token }}"
+        config_path: >-
+          {{ proxmox_mcp_service_registry_config_dir }}/config.json
+        reauthorize: true
+        state: present
+      no_log: true
+
+    - name: Pull the immutable commit tag
+      ansible.builtin.command:
+        argv:
+          - docker
+          - pull
+          - >-
+            {{ proxmox_mcp_service_image_repository }}:{{ proxmox_mcp_service_repo_ref }}
+      environment:
+        DOCKER_CONFIG: "{{ proxmox_mcp_service_registry_config_dir }}"
+      changed_when: true
+
+    - name: Pull the approved immutable digest
+      ansible.builtin.command:
+        argv:
+          - docker
+          - pull
+          - "{{ proxmox_mcp_service_image }}"
+      environment:
+        DOCKER_CONFIG: "{{ proxmox_mcp_service_registry_config_dir }}"
+      changed_when: true
+
+    - name: Inspect the immutable commit tag
+      ansible.builtin.command:
+        argv:
+          - docker
+          - image
+          - inspect
+          - >-
+            {{ proxmox_mcp_service_image_repository }}:{{ proxmox_mcp_service_repo_ref }}
+      register: proxmox_mcp_service_tag_inspect
+      changed_when: false
+
+    - name: Inspect the approved immutable digest
+      ansible.builtin.command:
+        argv:
+          - docker
+          - image
+          - inspect
+          - "{{ proxmox_mcp_service_image }}"
+      register: proxmox_mcp_service_digest_inspect
+      changed_when: false
+
+    - name: Parse inspected image contracts
+      ansible.builtin.set_fact:
+        proxmox_mcp_service_tag_image: >-
+          {{ proxmox_mcp_service_tag_inspect.stdout | from_json | first }}
+        proxmox_mcp_service_digest_image: >-
+          {{ proxmox_mcp_service_digest_inspect.stdout | from_json | first }}
+
+    - name: Bind the commit tag digest and OCI revision
+      ansible.builtin.assert:
+        that:
+          - >-
+            proxmox_mcp_service_tag_image.Id ==
+            proxmox_mcp_service_digest_image.Id
+          - >-
+            proxmox_mcp_service_image in
+            (proxmox_mcp_service_digest_image.RepoDigests | default([]))
+          - >-
+            (proxmox_mcp_service_digest_image.Config.Labels |
+             default({}, true)).get(
+               'org.opencontainers.image.revision', ''
+             ) == proxmox_mcp_service_repo_ref
+        fail_msg: >-
+          The immutable commit tag, approved digest, and OCI revision are not
+          bound to the same Proxmox MCP release.
+
+    - name: Build and reconcile the Proxmox MCP Compose project
+      community.docker.docker_compose_v2:
+        project_src: "{{ proxmox_mcp_service_current_path }}"
+        project_name: proxmox-mcp
+        files:
+          - compose.mcp.yml
+        state: present
+        build: never
+        pull: never
+        wait: true
+        wait_timeout: 120
+      environment:
+        DOCKER_CONFIG: "{{ proxmox_mcp_service_registry_config_dir }}"
+  always:
+    - name: Remove private registry authentication
+      community.docker.docker_login:
+        registry_url: ghcr.io
+        config_path: >-
+          {{ proxmox_mcp_service_registry_config_dir }}/config.json
+        state: absent
+      failed_when: false
+      changed_when: false
+      no_log: true
+
+    - name: Remove the temporary registry configuration
+      ansible.builtin.file:
+        path: "{{ proxmox_mcp_service_registry_config_dir }}"
+        state: absent
+      no_log: true
+
+- name: Build the local Proxmox MCP Compose project
   community.docker.docker_compose_v2:
     project_src: "{{ proxmox_mcp_service_current_path }}"
     project_name: proxmox-mcp
     files:
       - compose.mcp.yml
     state: present
-    build: >-
-      {{ 'never' if proxmox_mcp_service_image | length > 0 else 'always' }}
-    pull: >-
-      {{ 'always' if proxmox_mcp_service_image | length > 0 else 'never' }}
+    build: always
+    pull: never
     wait: true
     wait_timeout: 120
+  when: proxmox_mcp_service_image | length == 0
 
 - name: Enable the boot-time Proxmox MCP unit
   ansible.builtin.systemd_service:

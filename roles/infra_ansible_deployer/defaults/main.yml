@@ -15,6 +15,10 @@ infra_ansible_deployer_inventory_key_path: >-
 infra_ansible_deployer_edge_ssh_key_path: /etc/infra-ansible-deploy/edge-ssh-key
 infra_ansible_deployer_config_path: /etc/infra-ansible-deploy.env
 infra_ansible_deployer_script_path: /usr/local/sbin/infra-ansible-deploy
+infra_ansible_deployer_mcp_script_path: /usr/local/sbin/proxmox-mcp-deploy
+infra_ansible_deployer_mcp_config_path: /etc/proxmox-mcp-deploy.env
+infra_ansible_deployer_mcp_repo_url: git@github.com:VINIClUS/ProxmoxMCP.git
+infra_ansible_deployer_mcp_repo_dest: /srv/proxmox-mcp-source
 infra_ansible_deployer_state_dir: /var/lib/infra-ansible-deploy
 infra_ansible_deployer_runtime_dir: /run/infra-ansible
 infra_ansible_deployer_cache_dir: /var/cache/infra-ansible-deployer
@@ -43,6 +47,10 @@ infra_ansible_deployer_infisical_project_id: >-
   {{ infisical_project_id | default('') }}
 infra_ansible_deployer_infisical_environment: >-
   {{ infisical_environment | default('prod') }}
+infra_ansible_deployer_mcp_infisical_project_id: >-
+  {{ proxmox_mcp_infisical_project_id | default('') }}
+infra_ansible_deployer_mcp_infisical_environment: >-
+  {{ proxmox_mcp_infisical_environment | default('prod') }}
 
 infra_ansible_deployer_packages:
   - ansible-core

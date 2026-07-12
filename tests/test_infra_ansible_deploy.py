@@ -469,3 +469,43 @@ def test_role_installs_only_the_narrow_root_boundary():
     assert "vendor apt" in readme.lower()
     assert "ANSIBLE_EDGE_SSH_PRIVATE_KEY" in readme
     assert "/etc/infra-ansible-deploy/edge-ssh-key" in readme
+
+
+def test_role_installs_separate_mcp_deployer_identity_without_runtime_keys():
+    defaults = yaml.safe_load(read("roles/infra_ansible_deployer/defaults/main.yml"))
+    tasks = read("roles/infra_ansible_deployer/tasks/main.yml")
+    config = read(
+        "roles/infra_ansible_deployer/templates/proxmox-mcp-deploy.env.j2"
+    )
+    sudoers = read(
+        "roles/infra_ansible_deployer/templates/infra-ansible-deploy.sudoers.j2"
+    )
+
+    assert defaults["infra_ansible_deployer_mcp_script_path"] == (
+        "/usr/local/sbin/proxmox-mcp-deploy"
+    )
+    assert defaults["infra_ansible_deployer_mcp_repo_dest"] == (
+        "/srv/proxmox-mcp-source"
+    )
+    assert "PROXMOX_MCP_INFISICAL_UNIVERSAL_AUTH_CLIENT_ID" in tasks
+    assert "PROXMOX_MCP_INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET" in tasks
+    assert "dest: /usr/local/sbin/proxmox-mcp-deploy" in tasks
+    assert "dest: /etc/proxmox-mcp-deploy.env" in tasks
+    assert "dest: /etc/infra-ansible-deploy/proxmox-mcp.pub" not in tasks
+    assert "MCP_INFISICAL_PROJECT_ID=" in config
+    assert "MCP_INFISICAL_CLIENT_ID=" in config
+    assert "INFRA_INFISICAL_PROJECT_ID=" in config
+    assert "PROXMOX_MCP_DEPLOY_KEY" not in config
+    assert "GHCR_READ_TOKEN" not in config
+    readme = read("roles/infra_ansible_deployer/README.md")
+    assert "/proxmox-mcp-deploy" in readme
+    assert "PROXMOX_MCP_SSH_PRIVATE_KEY" in readme
+    assert "PROXMOX_MCP_DEPLOY_KEY" in readme
+    assert "GHCR_READ_TOKEN" in readme
+    assert "separate Machine Identity" in readme
+    assert "does not run Authentik" in readme
+    assert "does not change Cloudflare" in readme
+    assert (
+        "/usr/local/sbin/proxmox-mcp-deploy "
+        r"^[0-9a-f]{40}\ sha256\:[0-9a-f]{64}$"
+    ) in sudoers

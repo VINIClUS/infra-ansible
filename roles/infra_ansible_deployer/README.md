@@ -27,6 +27,40 @@ installed at `/etc/infra-ansible-deploy/edge-ssh-key`. Their values are
 installed only in mode-0600 root files, and all secret-bearing tasks use
 `no_log`.
 
+The same bootstrap also installs `/usr/local/sbin/proxmox-mcp-deploy`, but the
+MCP boundary has its own Infisical project and a separate Machine Identity.
+Set the non-secret `proxmox_mcp_infisical_project_id` in private inventory and
+provide `PROXMOX_MCP_INFISICAL_UNIVERSAL_AUTH_CLIENT_ID` and
+`PROXMOX_MCP_INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET` only while applying this
+role. Reusing the infrastructure project or Machine Identity is rejected.
+
+The infrastructure Infisical project must expose only these deployment values
+at `/proxmox-mcp-deploy`:
+
+- `PROXMOX_MCP_DEPLOY_KEY`: read-only SSH deploy key for the private source
+  repository;
+- `PROXMOX_MCP_SSH_PRIVATE_KEY`: dedicated key for the managed MCP LXC;
+- `GHCR_READ_USERNAME` and `GHCR_READ_TOKEN`: private package read access.
+
+The ProxmoxMCP project is exported separately from `/` and only the broker
+runtime allowlist is forwarded to Ansible. Both SSH private keys are
+materialized below `/run/proxmox-mcp-deploy` with mode 0600 and removed before
+the process exits. The MCP host public key is derived from the temporary
+private key, never read from a runner home directory.
+
+An MCP release dispatch accepts only the current private repository `main`
+SHA and one `sha256` image digest. The deployment checks the immutable SHA tag,
+the approved digest, and the OCI revision label before Compose is reconciled.
+Registry credentials exist only around the image pulls and are removed in an
+Ansible `always` block. State is recorded at
+`/var/lib/proxmox-mcp-deploy/state.json` with mode 0600. A failed upgrade rolls
+back to the previous SHA and digest without removing the persistent Docker
+volume; a first deployment failure is recorded without attempting deletion.
+
+This dispatch runs only `playbooks/proxmox-mcp-service.yml`, with limit
+`proxmox-mcp-lxc` and tag `proxmox_mcp_service`. It does not run Authentik,
+does not change Cloudflare or edge routing, and does not enable backup.
+
 At deployment time the boundary locks the mode-0600 regular file
 `/run/infra-ansible/deploy.lock` inside a root-only mode-0700 runtime
 directory, validates public `main`, updates private

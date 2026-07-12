@@ -39,7 +39,7 @@ def test_role_requires_narrow_limit_tag_and_protects_runtime_material():
     assert "no_log: true" in tasks
     assert "community.docker.docker_compose_v2" in tasks
     assert "proxmox_mcp_service_ssh_public_key_file" in tasks
-    assert "state: absent" not in tasks
+    assert "docker\n          volume\n          rm" not in tasks
     assert "proxmox_mcp_service_resource_kind == 'lxc'" in tasks
     assert "deploy_controller_archive.yml" in tasks
 
@@ -98,13 +98,42 @@ def test_private_bind_requires_allowlisting_and_production_image_requires_digest
     assert "proxmox_mcp_service_ingress_allowlist_enabled is boolean" in tasks
     assert "proxmox_mcp_service_listen_address == '127.0.0.1'" in tasks
     assert "proxmox_mcp_service_ingress_allowlist_enabled | bool" in tasks
-    assert "proxmox_mcp_service_image is match('^[^\\s]+@sha256:[0-9a-f]{64}$')" in tasks
+    assert "ghcr\\.io/viniclus/proxmox-mcp-broker@sha256:[0-9a-f]{64}" in tasks
     assert "proxmox_mcp_service_environment != 'production'" in tasks
-    assert "'never' if proxmox_mcp_service_image | length > 0 else 'always'" in tasks
-    assert "'always' if proxmox_mcp_service_image | length > 0 else 'never'" in tasks
+    assert "build: never" in tasks
+    assert "pull: never" in tasks
+    assert "build: always" in tasks
     assert tasks.index("Install only the declared Proxmox MCP runtime packages") < tasks.index(
         "Activate the Docker ingress allowlist before publishing MCP"
     ) < tasks.index("Build and reconcile the Proxmox MCP Compose project")
+
+
+def test_private_image_is_bound_to_commit_tag_digest_and_oci_revision():
+    defaults = read("roles/proxmox_mcp_service/defaults/main.yml")
+    tasks = read("roles/proxmox_mcp_service/tasks/main.yml")
+
+    assert "proxmox_mcp_service_image_repository: ghcr.io/viniclus/proxmox-mcp-broker" in defaults
+    assert "GHCR_READ_USERNAME" in tasks
+    assert "GHCR_READ_TOKEN" in tasks
+    assert "community.docker.docker_login" in tasks
+    assert "state: absent" in tasks
+    assert "docker\n          pull" not in tasks
+    assert "{{ proxmox_mcp_service_image_repository }}:{{ proxmox_mcp_service_repo_ref }}" in tasks
+    assert "{{ proxmox_mcp_service_image }}" in tasks
+    assert "RepoDigests" in tasks
+    assert "org.opencontainers.image.revision" in tasks
+    assert "proxmox_mcp_service_repo_ref" in tasks
+    assert "proxmox_mcp_service_tag_image.Id ==\n            proxmox_mcp_service_digest_image.Id" in tasks
+    assert tasks.index("Authenticate only for the private MCP image pull") < tasks.index(
+        "Pull the immutable commit tag"
+    ) < tasks.index("Build and reconcile the Proxmox MCP Compose project") < tasks.index(
+        "Remove private registry authentication"
+    )
+    registry_section = tasks.split(
+        "Authenticate only for the private MCP image pull", 1
+    )[1]
+    assert "always:" in registry_section
+    assert "no_log: true" in registry_section
 
 
 def test_playbook_applies_allowlist_before_the_mcp_service_with_one_narrow_tag():
