@@ -35,7 +35,7 @@ def test_service_readmes_explain_loopback_defaults_and_allowlisted_private_bind(
         assert "docker_ingress_allowlist" in contract
         assert "disabled by default" in contract
         assert "RFC1918" in contract
-    assert "MCP_PUBLISH_ADDRESS" in mcp
-    assert "PROXMOX_MCP_IMAGE" in mcp
+    assert "proxmox_mcp_service_listen_address" in mcp
+    assert "proxmox_mcp_service_image" in mcp
     assert "digest" in mcp
     assert "authentik_service_ingress_allowlist_enabled" in authentik

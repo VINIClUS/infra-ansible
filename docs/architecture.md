@@ -23,13 +23,28 @@ Ansible consumes stable contracts from sibling repositories:
 - Infisical paths for runtime secrets;
 - MinIO buckets for artifacts, backups, and validation evidence.
 
+The Proxmox MCP production boundary is intentionally asymmetric. `ProxmoxMCP`
+owns the immutable application image and the versioned runtime contract in
+`config/infisical/proxmox-secrets.json`. The root-owned infrastructure deployer
+reads that manifest from the exact approved application Git object, validates
+its schema, root secret path, and environment names, and passes those names to
+Ansible as structured data. It never reads a mutable sibling checkout.
+
+`infra-ansible` owns the production Compose file, guest configuration, image
+tag/digest/OCI-revision binding, activation, health check, and rollback
+orchestration. The production LXC receives only the infrastructure-owned
+Compose contract, the digest-pinned image, protected runtime material, and its
+persistent data volume. It receives no application Git checkout, controller
+archive, source release directory, or Git package.
+
 ## Shared infrastructure and project ownership
 
 This repository provides reusable automation. The private
 `infra-ansible-inventory` repository owns only shared platform topology:
 Proxmox, edge networking, Cloudflare, MinIO, and operational infrastructure.
-Application hosts, variables, and secret paths belong to their project
-repositories.
+Private application topology remains inventory data. Application runtime
+contracts and release artifacts belong to their application project
+repositories; deployment policy and production orchestration belong here.
 
 Each domain uses its own Infisical Machine Identity and MinIO service account.
 A project identity must not read the shared infrastructure project or another

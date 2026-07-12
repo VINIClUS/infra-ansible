@@ -23,6 +23,7 @@ SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 IMAGE_REPOSITORY = "ghcr.io/viniclus/proxmox-mcp-broker"
 APP_REPO_ROOT = "/srv/proxmox-mcp-source"
+APP_RUNTIME_MANIFEST_PATH = "config/infisical/proxmox-secrets.json"
 INFRA_REPO_ROOT = "/srv/infra-ansible"
 INVENTORY_REPO_ROOT = "/srv/infra-ansible-inventory"
 FIXED_INVENTORY = "/srv/infra-ansible-inventory/inventories/prod/hosts.yml"
@@ -44,39 +45,6 @@ INFRA_REQUIRED_KEYS = (
     "GHCR_READ_USERNAME",
     "GHCR_READ_TOKEN",
 )
-MCP_RUNTIME_REQUIRED_KEYS = (
-    "PVE_HOST",
-    "PVE_TOKEN_ID",
-    "PVE_TOKEN_SECRET",
-    "PVE_VERIFY_TLS",
-    "PVE_DEFAULT_NODE",
-    "PVE_SOURCE_NODE",
-    "PVE_TARGET_NODE",
-    "PVE_TEMPLATE_VMID",
-    "PVE_TEMPLATE_KIND",
-    "PVE_STORAGE",
-    "PVE_BRIDGE",
-    "APPROVAL_SIGNING_SECRET",
-    "IAC_ENV",
-    "MCP_PUBLIC_URL",
-    "MCP_OAUTH_ISSUER",
-    "MCP_OAUTH_AUDIENCE",
-    "MCP_OAUTH_JWKS_URL",
-)
-MCP_RUNTIME_OPTIONAL_KEYS = (
-    "PVE_PORT",
-    "PVE_API_URL",
-    "PVE_TIMEOUT_MS",
-    "PVE_CA_FILE",
-    "PVE_POOL",
-    "PVE_VLAN",
-    "PVE_VMID_MIN",
-    "PVE_VMID_MAX",
-    "PVE_AGENT_READY_TIMEOUT_MS",
-    "MCP_HTTP_BODY_LIMIT_BYTES",
-)
-
-
 class RollbackFailed(RuntimeError):
     """The candidate deployment and its rollback both failed."""
 
@@ -89,6 +57,13 @@ class RecoveryRequired(RuntimeError):
 class Release:
     app_sha: str
     image_digest: str
+
+
+@dataclass(frozen=True)
+class RuntimeContract:
+    secret_path: str
+    required: tuple[str, ...]
+    optional: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -272,6 +247,16 @@ def allowlisted_secrets(
     return allowed
 
 
+def allowlisted_runtime_secrets(
+    exported: Mapping[str, object], contract: RuntimeContract
+) -> dict[str, str]:
+    allowed = allowlisted_secrets(exported, contract.required, contract.optional)
+    for name, value in allowed.items():
+        if "\r" in value or "\n" in value:
+            raise RuntimeError(f"application runtime value contains CR or LF: {name}")
+    return allowed
+
+
 def _normalize_infisical_export(exported: object) -> dict[str, str]:
     if isinstance(exported, dict):
         return {str(key): str(value) for key, value in exported.items()}
@@ -306,6 +291,93 @@ def _run_checked(
         text=True,
     )
     return result.stdout.strip()
+
+
+def parse_runtime_contract(manifest: object) -> RuntimeContract:
+    if not isinstance(manifest, dict):
+        raise ValueError("application runtime manifest must be an object")
+    if manifest.get("pathTemplate") != "/":
+        raise ValueError("application runtime manifest must use the root path")
+
+    runtime_contract = manifest.get("runtimeContract")
+    if not isinstance(runtime_contract, dict) or set(runtime_contract) != {
+        "version",
+        "production",
+    }:
+        raise ValueError("application runtime contract schema is invalid")
+    if (
+        isinstance(runtime_contract["version"], bool)
+        or runtime_contract["version"] != 1
+    ):
+        raise ValueError("unsupported application runtime contract schema version")
+
+    production = runtime_contract["production"]
+    if not isinstance(production, dict) or set(production) != {
+        "required",
+        "optional",
+    }:
+        raise ValueError("production runtime contract schema is invalid")
+    required = production["required"]
+    optional = production["optional"]
+    if (
+        not isinstance(required, list)
+        or not required
+        or not isinstance(optional, list)
+    ):
+        raise ValueError("production runtime name lists are invalid")
+
+    names = (*required, *optional)
+    if any(
+        not isinstance(name, str)
+        or not re.fullmatch(r"[A-Z][A-Z0-9_]*", name)
+        for name in names
+    ):
+        raise ValueError("application contract contains an invalid runtime name")
+    if len(set(required)) != len(required) or len(set(optional)) != len(optional):
+        raise ValueError("application contract contains a duplicate runtime name")
+    if set(required) & set(optional):
+        raise ValueError("runtime name cannot be both required and optional")
+
+    entries = manifest.get("entries")
+    if not isinstance(entries, list):
+        raise ValueError("application runtime manifest entries are invalid")
+    entry_targets: set[str] = set()
+    for entry in entries:
+        if (
+            not isinstance(entry, dict)
+            or not isinstance(entry.get("target"), str)
+            or not isinstance(entry.get("source"), str)
+        ):
+            raise ValueError("application runtime manifest entries are invalid")
+        entry_targets.add(entry["target"])
+    missing_entries = set(names) - entry_targets
+    if missing_entries:
+        raise ValueError(
+            "runtime name is missing manifest entry: "
+            + ", ".join(sorted(missing_entries))
+        )
+    return RuntimeContract("/", tuple(required), tuple(optional))
+
+
+def load_runtime_contract(
+    app_sha: str,
+    run: Callable[..., subprocess.CompletedProcess[str]],
+    base_env: Mapping[str, str],
+) -> RuntimeContract:
+    if not SHA_RE.fullmatch(app_sha):
+        raise ValueError("app SHA must be 40 lowercase hex characters")
+    raw_manifest = _run_checked(
+        run,
+        [
+            "git",
+            "-C",
+            APP_REPO_ROOT,
+            "show",
+            f"{app_sha}:{APP_RUNTIME_MANIFEST_PATH}",
+        ],
+        _base_child_env(base_env),
+    )
+    return parse_runtime_contract(json.loads(raw_manifest))
 
 
 def export_infisical_path(
@@ -610,6 +682,7 @@ def prepare_controller_context(
 def build_playbook_invocation(
     release: Release,
     *,
+    runtime_contract: RuntimeContract,
     infra_sha: str,
     inventory_sha: str,
     runtime_secrets: Mapping[str, str],
@@ -635,9 +708,20 @@ def build_playbook_invocation(
         "--private-key",
         private_key_path,
         "--extra-vars",
-        f"proxmox_mcp_service_repo_ref={release.app_sha}",
+        json.dumps(
+            {
+                "proxmox_mcp_service_required_env_names": list(
+                    runtime_contract.required
+                ),
+                "proxmox_mcp_service_optional_env_names": list(
+                    runtime_contract.optional
+                ),
+            },
+            separators=(",", ":"),
+            sort_keys=True,
+        ),
         "--extra-vars",
-        "proxmox_mcp_service_release_source=infra_image",
+        f"proxmox_mcp_service_repo_ref={release.app_sha}",
         "--extra-vars",
         f"proxmox_mcp_service_ssh_public_key_file={public_key_path}",
         "--extra-vars",
@@ -926,14 +1010,6 @@ def deploy_release(
                 app_sha, image_digest, main_sha, checkout_sha, dirty
             )
             infra_sha, inventory_sha = prepare_controller_context(run, environment)
-            mcp_export = export_infisical_path(
-                config.domain, config.mcp, "/", run, environment
-            )
-            runtime_secrets = allowlisted_secrets(
-                mcp_export,
-                MCP_RUNTIME_REQUIRED_KEYS,
-                MCP_RUNTIME_OPTIONAL_KEYS,
-            )
             registry_secrets = {
                 key: infra_secrets[key]
                 for key in ("GHCR_READ_USERNAME", "GHCR_READ_TOKEN")
@@ -946,8 +1022,23 @@ def deploy_release(
             ) as (private_key_path, public_key_path):
 
                 def deploy_runner(candidate: Release) -> None:
+                    runtime_contract = load_runtime_contract(
+                        candidate.app_sha, run, environment
+                    )
+                    mcp_export = export_infisical_path(
+                        config.domain,
+                        config.mcp,
+                        runtime_contract.secret_path,
+                        run,
+                        environment,
+                    )
+                    runtime_secrets = allowlisted_runtime_secrets(
+                        mcp_export,
+                        runtime_contract,
+                    )
                     command, child_env = build_playbook_invocation(
                         candidate,
+                        runtime_contract=runtime_contract,
                         infra_sha=infra_sha,
                         inventory_sha=inventory_sha,
                         runtime_secrets=runtime_secrets,

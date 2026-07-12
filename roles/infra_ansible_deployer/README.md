@@ -42,11 +42,20 @@ at `/proxmox-mcp-deploy`:
 - `PROXMOX_MCP_SSH_PRIVATE_KEY`: dedicated key for the managed MCP LXC;
 - `GHCR_READ_USERNAME` and `GHCR_READ_TOKEN`: private package read access.
 
-The ProxmoxMCP project is exported separately from `/` and only the broker
-runtime allowlist is forwarded to Ansible. Both SSH private keys are
-materialized below `/run/proxmox-mcp-deploy` with mode 0600 and removed before
-the process exits. The MCP host public key is derived from the temporary
-private key, never read from a runner home directory.
+After checking out and validating the requested application SHA, the deployer
+reads `config/infisical/proxmox-secrets.json` from that exact Git object. It
+accepts only runtime-contract schema version 1, root Infisical path `/`, valid
+unique environment names, and names backed by manifest entries. The manifest's
+production required and optional lists are passed to Ansible as structured
+extra vars, so this repository does not duplicate the application's runtime
+name catalog.
+
+The ProxmoxMCP project is exported separately from the manifest-declared path
+and only its declared production runtime values are forwarded to Ansible. NUL,
+CR, and LF are rejected in required and populated optional values. Both SSH
+private keys are materialized below `/run/proxmox-mcp-deploy` with mode 0600 and
+removed before the process exits. The MCP host public key is derived from the
+temporary private key, never read from a runner home directory.
 
 An MCP release dispatch accepts only the current private repository `main`
 SHA and one `sha256` image digest. The deployment checks the immutable SHA tag,
@@ -62,6 +71,10 @@ raise `RecoveryRequired`. With no prior healthy `current` release there is no
 automatic rollback target; an operator must inspect the failed deployment and
 explicitly clear or repair the state before retrying. The deployer never
 silently deletes this evidence.
+
+The root-owned application checkout exists only on the controller to validate
+current `main` and read the exact release manifest. Application source is not
+copied to the production guest.
 
 This dispatch runs only `playbooks/proxmox-mcp-service.yml`, with limit
 `proxmox-mcp-lxc` and tag `proxmox_mcp_service`. It does not run Authentik,
