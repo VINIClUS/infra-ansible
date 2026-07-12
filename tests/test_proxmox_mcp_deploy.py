@@ -613,6 +613,17 @@ def test_stale_runtime_keys_are_removed_without_touching_unrelated_files(tmp_pat
     assert unrelated.read_text(encoding="utf-8") == "keep"
 
 
+def test_stale_key_cleanup_recreates_volatile_runtime_directory(tmp_path):
+    runtime_dir = tmp_path / "proxmox-mcp-deploy"
+
+    deploy.cleanup_stale_runtime_keys(runtime_dir, expected_uid=os.getuid())
+
+    metadata = runtime_dir.stat()
+    assert stat.S_ISDIR(metadata.st_mode)
+    assert metadata.st_uid == os.getuid()
+    assert stat.S_IMODE(metadata.st_mode) == 0o700
+
+
 def test_stale_runtime_key_cleanup_rejects_symlinks(tmp_path):
     tmp_path.chmod(0o700)
     target = tmp_path / "target"

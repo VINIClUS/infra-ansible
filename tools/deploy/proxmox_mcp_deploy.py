@@ -387,6 +387,10 @@ def cleanup_stale_runtime_keys(
     *,
     expected_uid: int = 0,
 ) -> None:
+    try:
+        runtime_dir.mkdir(mode=0o700)
+    except FileExistsError:
+        pass
     metadata = runtime_dir.lstat()
     if (
         not stat.S_ISDIR(metadata.st_mode)
