@@ -116,7 +116,13 @@ Assert-FileContains -RelativePath "docs\architecture.md" -Pattern "keep-last=2"
 Assert-FileContains -RelativePath "docs\safety.md" -Pattern "is_mountpoint"
 Assert-FileContains -RelativePath "docs\safety.md" -Pattern "--limit"
 Assert-FileContains -RelativePath "docs\safety.md" -Pattern "recovery-preflight"
-Assert-FileContains -RelativePath "inventories\example\group_vars\all.yml" -Pattern "infisical_secret_paths"
+Assert-FileContains -RelativePath "inventories\example\group_vars\all.yml" -Pattern "infisical_secret_contracts"
+$exampleGroupVars = Get-Content -Raw -LiteralPath (Join-Path $RepoRoot "inventories\example\group_vars\all.yml")
+foreach ($flattenedVariable in @("infisical_secret_paths:", "infisical_required_keys:")) {
+    if ($exampleGroupVars -match [regex]::Escape($flattenedVariable)) {
+        throw "Example inventory still declares flattened variable $flattenedVariable"
+    }
+}
 Assert-FileContains -RelativePath "inventories\example\group_vars\all.yml" -Pattern "minio_buckets"
 Assert-FileContains -RelativePath "inventories\example\group_vars\all.yml" -Pattern "infisical_project_id"
 Assert-FileContains -RelativePath "inventories\example\group_vars\all.yml" -Pattern "OBJECT_STORAGE_ACCESS_KEY"

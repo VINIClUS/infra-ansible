@@ -61,9 +61,12 @@ line. The container exchanges them for an ephemeral token, exports only the
 requested project, environment, and paths, allowlists required keys, removes
 the bootstrap credentials, and then replaces itself with `ansible-playbook`.
 
-The public contract is project ID, environment, secret paths, and required key
-names. Static `INFISICAL_TOKEN`, project slugs, and implicit access to all
-project secrets are unsupported.
+The public contract is project ID, environment, and a mapping of named secret
+contracts. Each contract associates one absolute Infisical path with its exact
+required environment-variable names. Names must be uppercase and unique across
+paths. Validation emits counts only. Static `INFISICAL_TOKEN`, project slugs,
+the former flattened path/key variables, and implicit access to all project
+secrets are unsupported.
 
 The first implementation layer is intentionally read-only by default. Playbooks
 that can change real infrastructure must require explicit inventory variables,
