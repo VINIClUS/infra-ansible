@@ -30,6 +30,7 @@ def test_role_requires_debian_lxc_one_exact_limit_and_only_its_tag():
     tasks = read("roles/authentik_service/tasks/main.yml")
 
     assert "ansible_facts.os_family == 'Debian'" in tasks
+    assert "ansible_facts.architecture == 'x86_64'" in tasks
     assert "authentik_service_resource_kind == 'lxc'" in tasks
     assert "ansible_limit | trim == inventory_hostname" in tasks
     assert "ansible_play_hosts_all | length == 1" in tasks
@@ -136,6 +137,11 @@ def test_role_reconciles_then_checks_health_and_slug_oidc_paths():
     assert "/application/o/proxmox-mcp/jwks/" in defaults
     assert "authentik_service_bootstrap_marker" in tasks
     assert "state: touch" in tasks
+    post_marker = tasks.split("Record bootstrap completion only after local validation", 1)[1]
+    assert "authentik_service_bootstrap_pending: false" in post_marker
+    assert "services:" in post_marker
+    assert "- worker" in post_marker
+    assert "recreate: always" in post_marker
 
 
 def test_role_never_installs_with_curl_or_automatically_revokes_tokens():

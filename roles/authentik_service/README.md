@@ -36,7 +36,9 @@ The controller environment must contain only these role inputs:
 The role writes them to a root-owned `0600` dotenv file with `no_log`. The two
 `AUTHENTIK_BOOTSTRAP_*` variables are read and materialized only while the
 bootstrap marker does not exist. The marker is created only after the local
-ready check and OIDC discovery validation succeed.
+ready check and OIDC discovery validation succeed. In that same first run, the
+role rewrites the protected file without those variables and recreates only the
+worker, so the one-time values do not remain in its environment.
 
 ## Fail-closed blueprint contract
 

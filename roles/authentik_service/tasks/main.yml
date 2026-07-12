@@ -13,6 +13,7 @@
   ansible.builtin.assert:
     that:
       - ansible_facts.os_family == 'Debian'
+      - ansible_facts.architecture == 'x86_64'
       - authentik_service_resource_kind == 'lxc'
       - ansible_limit is defined
       - ansible_limit | trim == inventory_hostname
@@ -209,3 +210,34 @@
     mode: "0600"
     modification_time: preserve
     access_time: preserve
+
+- name: Remove bootstrap values from subsequent environment materialization
+  ansible.builtin.set_fact:
+    authentik_service_bootstrap_pending: false
+  when: not authentik_service_bootstrap_marker_stat.stat.exists
+  no_log: true
+
+- name: Remove one-time bootstrap values from the protected dotenv
+  ansible.builtin.template:
+    src: authentik.env.j2
+    dest: "{{ authentik_service_config_path }}/.env"
+    owner: root
+    group: root
+    mode: "0600"
+  when: not authentik_service_bootstrap_marker_stat.stat.exists
+  no_log: true
+
+- name: Recreate only the worker without bootstrap values
+  community.docker.docker_compose_v2:
+    project_src: "{{ authentik_service_config_path }}"
+    project_name: authentik
+    files:
+      - compose.yml
+    services:
+      - worker
+    state: present
+    pull: never
+    recreate: always
+    wait: true
+    wait_timeout: 300
+  when: not authentik_service_bootstrap_marker_stat.stat.exists
