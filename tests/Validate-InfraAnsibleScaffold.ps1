@@ -42,6 +42,8 @@ $requiredPaths = @(
     "playbooks\proxmox-template-preflight.yml",
     "playbooks\proxmox-backup-storage.yml",
     "playbooks\provision-ansible-controller.yml",
+    "playbooks\proxmox-lxc-policy.yml",
+    "playbooks\proxmox-storage-capacity.yml",
     "playbooks\publish-validation-report.yml",
     "playbooks\bootstrap-esus-pec.yml",
     "playbooks\bootstrap-sus-siha.yml",
@@ -64,6 +66,12 @@ $requiredPaths = @(
     "roles\proxmox_lxc_guest\defaults\main.yml",
     "roles\proxmox_lxc_guest\tasks\main.yml",
     "roles\proxmox_lxc_guest\README.md",
+    "roles\proxmox_lxc_policy\defaults\main.yml",
+    "roles\proxmox_lxc_policy\tasks\main.yml",
+    "roles\proxmox_lxc_policy\README.md",
+    "roles\proxmox_storage_capacity\defaults\main.yml",
+    "roles\proxmox_storage_capacity\tasks\main.yml",
+    "roles\proxmox_storage_capacity\README.md",
     "tools\ansible\Invoke-InfisicalAnsible.ps1",
     "tools\ansible\infisical_ansible.py"
 )
@@ -108,9 +116,18 @@ Assert-FileContains -RelativePath "docs\architecture.md" -Pattern "keep-last=2"
 Assert-FileContains -RelativePath "docs\safety.md" -Pattern "is_mountpoint"
 Assert-FileContains -RelativePath "docs\safety.md" -Pattern "--limit"
 Assert-FileContains -RelativePath "docs\safety.md" -Pattern "recovery-preflight"
-Assert-FileContains -RelativePath "inventories\example\group_vars\all.yml" -Pattern "infisical_secret_paths"
+Assert-FileContains -RelativePath "inventories\example\group_vars\all.yml" -Pattern "infisical_secret_contracts"
+$exampleGroupVars = Get-Content -Raw -LiteralPath (Join-Path $RepoRoot "inventories\example\group_vars\all.yml")
+foreach ($flattenedVariable in @("infisical_secret_paths:", "infisical_required_keys:")) {
+    if ($exampleGroupVars -match [regex]::Escape($flattenedVariable)) {
+        throw "Example inventory still declares flattened variable $flattenedVariable"
+    }
+}
 Assert-FileContains -RelativePath "inventories\example\group_vars\all.yml" -Pattern "minio_buckets"
 Assert-FileContains -RelativePath "inventories\example\group_vars\all.yml" -Pattern "infisical_project_id"
+Assert-FileContains -RelativePath "inventories\example\group_vars\all.yml" -Pattern "PVE_HOST"
+Assert-FileContains -RelativePath "inventories\example\group_vars\all.yml" -Pattern "PVE_TOKEN_ID"
+Assert-FileContains -RelativePath "inventories\example\group_vars\all.yml" -Pattern "PVE_TOKEN_SECRET"
 Assert-FileContains -RelativePath "inventories\example\group_vars\all.yml" -Pattern "OBJECT_STORAGE_ACCESS_KEY"
 Assert-FileContains -RelativePath "inventories\example\group_vars\all.yml" -Pattern "OBJECT_STORAGE_SECRET_KEY"
 Assert-FileContains -RelativePath "tools\ansible\Dockerfile" -Pattern "INFISICAL_CLI_VERSION=0\.43\.84"
@@ -124,6 +141,8 @@ Assert-FileContains -RelativePath "requirements.yml" -Pattern "community\.proxmo
 Assert-FileContains -RelativePath "roles\proxmox_lxc_guest\defaults\main.yml" -Pattern "proxmox_lxc_guest_enabled:\s+false"
 Assert-FileContains -RelativePath "roles\proxmox_lxc_guest\tasks\main.yml" -Pattern "community\.proxmox\.proxmox"
 Assert-FileContains -RelativePath "playbooks\provision-ansible-controller.yml" -Pattern "ansible_controller_bootstrap"
+Assert-FileContains -RelativePath "roles\proxmox_lxc_policy\tasks\main.yml" -Pattern "digest"
+Assert-FileContains -RelativePath "roles\proxmox_storage_capacity\tasks\main.yml" -Pattern "method:\s+GET"
 Assert-FileContains -RelativePath "requirements.yml" -Pattern "community\.postgresql"
 Assert-FileContains -RelativePath "tools\ansible\Dockerfile" -Pattern 'proxmoxer>=2\.3'
 Assert-FileContains -RelativePath "tools\ansible\Dockerfile" -Pattern "psycopg"

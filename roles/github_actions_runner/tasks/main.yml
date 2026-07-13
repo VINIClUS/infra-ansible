@@ -83,6 +83,15 @@
     creates: "{{ github_actions_runner_release_dir }}/run.sh"
   become: true
 
+- name: Reconcile runner release directory metadata after extraction
+  ansible.builtin.file:
+    path: "{{ github_actions_runner_release_dir }}"
+    state: directory
+    owner: "{{ github_actions_runner_user }}"
+    group: "{{ github_actions_runner_group }}"
+    mode: "0755"
+  become: true
+
 - name: Activate the exact runner release
   ansible.builtin.file:
     src: "{{ github_actions_runner_release_dir }}"

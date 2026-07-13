@@ -42,7 +42,7 @@ rtk pwsh -NoProfile -File tools/ansible/Invoke-InfisicalAnsible.ps1 `
   -ProjectId $env:INFISICAL_PROJECT_ID `
   -Environment prod `
   -SecretPath @('/proxmox', '/minio') `
-  -RequiredKey @('PROXMOX_API_TOKEN_SECRET', 'OBJECT_STORAGE_ACCESS_KEY', 'OBJECT_STORAGE_SECRET_KEY') `
+  -RequiredKey @('PVE_HOST', 'PVE_TOKEN_ID', 'PVE_TOKEN_SECRET', 'OBJECT_STORAGE_ACCESS_KEY', 'OBJECT_STORAGE_SECRET_KEY') `
   -Playbook playbooks/site.yml `
   -InventoryRoot ../infra-ansible-inventory `
   -Inventory inventories/prod/hosts.yml `

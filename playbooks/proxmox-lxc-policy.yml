@@ -1,0 +1,27 @@
+---
+- name: Reconcile reviewed policy on existing LXCs only
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Reconcile one reviewed existing-LXC policy
+      ansible.builtin.include_role:
+        name: proxmox_lxc_policy
+        apply:
+          tags:
+            - proxmox_lxc_policy
+      vars:
+        proxmox_lxc_policy_enabled: true
+        proxmox_lxc_policy_vmid: "{{ item.vmid }}"
+        proxmox_lxc_policy_node: "{{ item.node }}"
+        proxmox_lxc_policy_hostname: "{{ item.hostname }}"
+        proxmox_lxc_policy_type: "{{ item.type }}"
+        proxmox_lxc_policy_unprivileged: "{{ item.unprivileged }}"
+        proxmox_lxc_policy_onboot: "{{ item.onboot }}"
+        proxmox_lxc_policy_protection: "{{ item.protection }}"
+      loop: "{{ proxmox_lxc_policy_catalog }}"
+      loop_control:
+        label: "{{ item.node }}/{{ item.vmid }}"
+      when: proxmox_lxc_policy_catalog_enabled | bool
+      tags:
+        - proxmox_lxc_policy

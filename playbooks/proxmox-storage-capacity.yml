@@ -1,0 +1,9 @@
+---
+- name: Check Proxmox rpool capacity without mutation
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  roles:
+    - role: proxmox_storage_capacity
+      tags:
+        - proxmox_storage_capacity

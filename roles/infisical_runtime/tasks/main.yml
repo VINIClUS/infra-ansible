@@ -4,12 +4,54 @@
     that:
       - infisical_runtime_project_id | length > 0
       - infisical_runtime_environment | length > 0
-      - infisical_runtime_secret_paths is mapping
-      - infisical_runtime_secret_paths | length > 0
-      - infisical_runtime_required_keys is iterable
+      - infisical_runtime_secret_contracts is mapping
+      - infisical_runtime_secret_contracts | length > 0
     fail_msg: >-
-      Infisical project ID, environment, secret paths, and required keys must be
-      declared.
+      Infisical project ID, environment, and path-associated secret contracts
+      must be declared.
+
+- name: Validate each path-associated Infisical secret contract
+  block:
+    - name: Check redacted Infisical secret contract entries
+      ansible.builtin.assert:
+        that:
+          - item.value is mapping
+          - item.value.keys() | list | sort == ['path', 'required_keys']
+          - item.value.path is string
+          - item.value.path is match('^/')
+          - item.value.required_keys is sequence
+          - item.value.required_keys is not string
+          - item.value.required_keys | length > 0
+      loop: "{{ infisical_runtime_secret_contracts | dict2items }}"
+      loop_control:
+        label: "{{ item.key }}"
+      no_log: true
+  rescue:
+    - name: Reject malformed Infisical secret contract entries
+      ansible.builtin.fail:
+        msg: >-
+          Each Infisical secret contract must contain exactly one absolute path
+          and one non-empty required_keys list.
+
+- name: Validate required Infisical environment names
+  ansible.builtin.assert:
+    that:
+      - >-
+        infisical_runtime_required_key_names | select('string') | list | length
+        == infisical_runtime_required_key_names | length
+      - >-
+        infisical_runtime_required_key_names |
+        select('match', '^[A-Z][A-Z0-9_]*$') | list | length
+        == infisical_runtime_required_key_names | length
+      - >-
+        infisical_runtime_required_key_names | unique | list | length
+        == infisical_runtime_required_key_names | length
+    fail_msg: >-
+      Required Infisical key names must be unique uppercase environment names.
+  vars:
+    infisical_runtime_required_key_names: >-
+      {{ infisical_runtime_secret_contracts | dict2items |
+         map(attribute='value.required_keys') | flatten }}
 
 - name: Reject legacy static-token contract
   ansible.builtin.assert:
@@ -25,6 +67,11 @@
     infisical_runtime_contract_summary:
       project_id_configured: "{{ infisical_runtime_project_id | length > 0 }}"
       environment: "{{ infisical_runtime_environment }}"
-      path_count: "{{ infisical_runtime_secret_paths | length }}"
-      required_key_count: "{{ infisical_runtime_required_keys | length }}"
+      contract_count: "{{ infisical_runtime_secret_contracts | length }}"
+      path_count: >-
+        {{ infisical_runtime_secret_contracts | dict2items |
+           map(attribute='value.path') | list | length }}
+      required_key_count: >-
+        {{ infisical_runtime_secret_contracts | dict2items |
+           map(attribute='value.required_keys') | flatten | length }}
       authentication: universal-auth

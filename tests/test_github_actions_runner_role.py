@@ -76,6 +76,27 @@ def test_runner_role_pins_archive_and_registers_only_once():
     assert registration["no_log"] is True
 
 
+def test_runner_role_reasserts_release_directory_metadata_after_extraction():
+    tasks = role_tasks()
+    task_names = [task["name"] for task in tasks]
+    extract_index = task_names.index(
+        "Extract runner into its versioned release directory"
+    )
+    reconcile_index = task_names.index(
+        "Reconcile runner release directory metadata after extraction"
+    )
+    assert extract_index < reconcile_index
+
+    reconcile = tasks[reconcile_index]["ansible.builtin.file"]
+    assert reconcile == {
+        "path": "{{ github_actions_runner_release_dir }}",
+        "state": "directory",
+        "owner": "{{ github_actions_runner_user }}",
+        "group": "{{ github_actions_runner_group }}",
+        "mode": "0755",
+    }
+
+
 def test_runner_role_installs_and_manages_generated_systemd_service():
     tasks = read("roles/github_actions_runner/tasks/main.yml")
     handlers = read("roles/github_actions_runner/handlers/main.yml")

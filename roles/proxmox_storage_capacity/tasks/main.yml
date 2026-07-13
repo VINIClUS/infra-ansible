@@ -1,0 +1,115 @@
+---
+- name: Validate storage capacity enable flag
+  ansible.builtin.assert:
+    that:
+      - proxmox_storage_capacity_enabled is boolean
+    fail_msg: "proxmox_storage_capacity_enabled must be a boolean."
+
+- name: Stop only the capacity role when disabled
+  ansible.builtin.meta: end_role
+  when: not proxmox_storage_capacity_enabled | bool
+
+- name: Validate narrow read-only capacity contract
+  ansible.builtin.assert:
+    that:
+      - ansible_limit is defined
+      - ansible_limit | trim == inventory_hostname
+      - ansible_play_hosts_all == [inventory_hostname]
+      - ansible_run_tags | list | sort == ['proxmox_storage_capacity']
+      - >-
+        proxmox_storage_capacity_api_host is
+        match('^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(?:\.(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?))*$')
+      - proxmox_storage_capacity_api_port | int >= 1
+      - proxmox_storage_capacity_api_port | int <= 65535
+      - proxmox_storage_capacity_api_token_id | length > 0
+      - "'\r' not in proxmox_storage_capacity_api_token_id"
+      - "'\n' not in proxmox_storage_capacity_api_token_id"
+      - proxmox_storage_capacity_api_token_secret | length > 0
+      - "'\r' not in proxmox_storage_capacity_api_token_secret"
+      - "'\n' not in proxmox_storage_capacity_api_token_secret"
+      - proxmox_storage_capacity_validate_certs is boolean
+      - proxmox_storage_capacity_node is match('^[A-Za-z0-9][A-Za-z0-9.-]*$')
+      - proxmox_storage_capacity_storage == 'rpool'
+      - proxmox_storage_capacity_warning_percent | int == 85
+      - proxmox_storage_capacity_critical_percent | int == 90
+    fail_msg: >-
+      Capacity validation requires one exact localhost limit, only the
+      proxmox_storage_capacity tag, a clean API DNS hostname or IPv4 address,
+      single-line API credentials, rpool, and fixed 85/90 thresholds.
+  no_log: true
+
+- name: Read rpool capacity
+  ansible.builtin.uri:
+    url: >-
+      {{ 'https://' ~ proxmox_storage_capacity_api_host ~ ':' ~
+         proxmox_storage_capacity_api_port ~ '/api2/json/nodes/' ~
+         proxmox_storage_capacity_node ~ '/storage/' ~
+         proxmox_storage_capacity_storage ~ '/status' }}
+    method: GET
+    headers:
+      Authorization: >-
+        {{ 'PVEAPIToken=' ~ proxmox_storage_capacity_api_token_id ~ '=' ~
+           proxmox_storage_capacity_api_token_secret }}
+    validate_certs: "{{ proxmox_storage_capacity_validate_certs }}"
+    follow_redirects: none
+    return_content: true
+    status_code: 200
+  register: proxmox_storage_capacity_read
+  changed_when: false
+  no_log: true
+
+- name: Validate bounded rpool capacity response
+  ansible.builtin.assert:
+    that:
+      - proxmox_storage_capacity_read.json.data is mapping
+      - proxmox_storage_capacity_read.json.data.total is defined
+      - proxmox_storage_capacity_read.json.data.used is defined
+      - proxmox_storage_capacity_read.json.data.total | int > 0
+      - proxmox_storage_capacity_read.json.data.used | int >= 0
+      - >-
+        proxmox_storage_capacity_read.json.data.used | int <=
+        proxmox_storage_capacity_read.json.data.total | int
+    fail_msg: "Proxmox returned an invalid or incomplete rpool status."
+
+- name: Calculate bounded rpool capacity state
+  ansible.builtin.set_fact:
+    proxmox_storage_capacity_used_percent: >-
+      {{ ((proxmox_storage_capacity_read.json.data.used | float /
+           proxmox_storage_capacity_read.json.data.total | float) * 100) |
+         round(2) }}
+
+- name: Record redacted rpool capacity summary
+  ansible.builtin.set_fact:
+    proxmox_storage_capacity_summary:
+      node: "{{ proxmox_storage_capacity_node }}"
+      storage: "{{ proxmox_storage_capacity_storage }}"
+      used_percent: "{{ proxmox_storage_capacity_used_percent }}"
+      status: >-
+        {{ 'critical'
+           if proxmox_storage_capacity_used_percent | float >=
+              proxmox_storage_capacity_critical_percent | float
+           else 'warning'
+           if proxmox_storage_capacity_used_percent | float >=
+              proxmox_storage_capacity_warning_percent | float
+           else 'ok' }}
+      warning_percent: "{{ proxmox_storage_capacity_warning_percent }}"
+      critical_percent: "{{ proxmox_storage_capacity_critical_percent }}"
+      readonly: true
+
+- name: Warn when rpool reaches warning capacity
+  ansible.builtin.debug:
+    msg: >-
+      rpool capacity warning: {{ proxmox_storage_capacity_used_percent }}%
+      used; critical threshold is
+      {{ proxmox_storage_capacity_critical_percent }}%.
+  when:
+    - proxmox_storage_capacity_used_percent | float >= proxmox_storage_capacity_warning_percent | float
+    - proxmox_storage_capacity_used_percent | float < proxmox_storage_capacity_critical_percent | float
+
+- name: Stop when rpool reaches critical capacity
+  ansible.builtin.assert:
+    that:
+      - proxmox_storage_capacity_used_percent | float < proxmox_storage_capacity_critical_percent | float
+    fail_msg: >-
+      rpool is at or above the 90% critical capacity threshold. This check is
+      read-only; free capacity through a separately reviewed procedure.

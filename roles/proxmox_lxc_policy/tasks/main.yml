@@ -1,0 +1,192 @@
+---
+- name: Validate existing-LXC policy enable flag
+  ansible.builtin.assert:
+    that:
+      - proxmox_lxc_policy_enabled is boolean
+    fail_msg: "proxmox_lxc_policy_enabled must be a boolean."
+
+- name: Stop only the existing-LXC policy role when disabled
+  ansible.builtin.meta: end_role
+  when: not proxmox_lxc_policy_enabled | bool
+
+- name: Validate narrow existing-LXC policy contract
+  ansible.builtin.assert:
+    that:
+      - ansible_limit is defined
+      - ansible_limit | trim == inventory_hostname
+      - ansible_play_hosts_all == [inventory_hostname]
+      - ansible_run_tags | list | sort == ['proxmox_lxc_policy']
+      - >-
+        proxmox_lxc_policy_api_host is
+        match('^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(?:\.(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?))*$')
+      - proxmox_lxc_policy_api_port | int >= 1
+      - proxmox_lxc_policy_api_port | int <= 65535
+      - proxmox_lxc_policy_api_token_id | length > 0
+      - "'\r' not in proxmox_lxc_policy_api_token_id"
+      - "'\n' not in proxmox_lxc_policy_api_token_id"
+      - proxmox_lxc_policy_api_token_secret | length > 0
+      - "'\r' not in proxmox_lxc_policy_api_token_secret"
+      - "'\n' not in proxmox_lxc_policy_api_token_secret"
+      - proxmox_lxc_policy_validate_certs is boolean
+      - proxmox_lxc_policy_vmid | int >= 100
+      - proxmox_lxc_policy_node is match('^[A-Za-z0-9][A-Za-z0-9.-]*$')
+      - >-
+        proxmox_lxc_policy_hostname is
+        match('^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$')
+      - proxmox_lxc_policy_type == 'lxc'
+      - proxmox_lxc_policy_unprivileged is boolean
+      - proxmox_lxc_policy_unprivileged | bool
+      - proxmox_lxc_policy_onboot is boolean
+      - proxmox_lxc_policy_protection is boolean
+    fail_msg: >-
+      Existing-LXC policy requires one exact localhost limit, only the
+      proxmox_lxc_policy tag, a clean API DNS hostname or IPv4 address,
+      single-line API credentials, an existing unprivileged LXC identity,
+      and boolean onboot/protection policy.
+  no_log: true
+
+- name: Read existing Proxmox resource identity
+  ansible.builtin.uri:
+    url: >-
+      {{ 'https://' ~ proxmox_lxc_policy_api_host ~ ':' ~
+         proxmox_lxc_policy_api_port ~ '/api2/json/cluster/resources?type=vm' }}
+    method: GET
+    headers:
+      Authorization: >-
+        {{ 'PVEAPIToken=' ~ proxmox_lxc_policy_api_token_id ~ '=' ~
+           proxmox_lxc_policy_api_token_secret }}
+    validate_certs: "{{ proxmox_lxc_policy_validate_certs }}"
+    follow_redirects: none
+    return_content: true
+    status_code: 200
+  register: proxmox_lxc_policy_resources
+  changed_when: false
+  no_log: true
+
+- name: Select exact existing Proxmox resource identity
+  ansible.builtin.set_fact:
+    proxmox_lxc_policy_identity: >-
+      {{ proxmox_lxc_policy_resources.json.data |
+         selectattr('vmid', 'equalto', proxmox_lxc_policy_vmid | int) | list }}
+  no_log: true
+
+- name: Prove the exact existing LXC identity
+  ansible.builtin.assert:
+    that:
+      - proxmox_lxc_policy_identity | length == 1
+      - proxmox_lxc_policy_identity[0].vmid | int == proxmox_lxc_policy_vmid | int
+      - proxmox_lxc_policy_identity[0].node == proxmox_lxc_policy_node
+      - proxmox_lxc_policy_identity[0].type == proxmox_lxc_policy_type
+    fail_msg: >-
+      The requested VMID is absent, duplicated, on another node, or is not an
+      LXC. This role never creates, moves, starts, stops, or replaces it.
+
+- name: Read current existing LXC configuration
+  ansible.builtin.uri:
+    url: >-
+      {{ 'https://' ~ proxmox_lxc_policy_api_host ~ ':' ~
+         proxmox_lxc_policy_api_port ~ '/api2/json/nodes/' ~
+         proxmox_lxc_policy_node ~ '/lxc/' ~ proxmox_lxc_policy_vmid ~
+         '/config' }}
+    method: GET
+    headers:
+      Authorization: >-
+        {{ 'PVEAPIToken=' ~ proxmox_lxc_policy_api_token_id ~ '=' ~
+           proxmox_lxc_policy_api_token_secret }}
+    validate_certs: "{{ proxmox_lxc_policy_validate_certs }}"
+    follow_redirects: none
+    return_content: true
+    status_code: 200
+  register: proxmox_lxc_policy_config
+  changed_when: false
+  no_log: true
+
+- name: Prove current LXC configuration and digest
+  ansible.builtin.assert:
+    that:
+      - proxmox_lxc_policy_config.json.data is mapping
+      - proxmox_lxc_policy_config.json.data.hostname == proxmox_lxc_policy_hostname
+      - proxmox_lxc_policy_config.json.data.unprivileged | int == 1
+      - >-
+        proxmox_lxc_policy_config.json.data.digest is
+        match('^[0-9a-f]{40}$')
+    fail_msg: >-
+      Existing LXC hostname, unprivileged mode, or configuration digest does
+      not match the reviewed policy.
+
+- name: Normalize current approved policy fields
+  ansible.builtin.set_fact:
+    proxmox_lxc_policy_current_onboot: >-
+      {{ proxmox_lxc_policy_config.json.data.onboot | default(0) | bool }}
+    proxmox_lxc_policy_current_protection: >-
+      {{ proxmox_lxc_policy_config.json.data.protection | default(0) | bool }}
+
+- name: Update only approved existing-LXC policy fields
+  ansible.builtin.uri:
+    url: >-
+      {{ 'https://' ~ proxmox_lxc_policy_api_host ~ ':' ~
+         proxmox_lxc_policy_api_port ~ '/api2/json/nodes/' ~
+         proxmox_lxc_policy_node ~ '/lxc/' ~ proxmox_lxc_policy_vmid ~
+         '/config' }}
+    method: PUT
+    headers:
+      Authorization: >-
+        {{ 'PVEAPIToken=' ~ proxmox_lxc_policy_api_token_id ~ '=' ~
+           proxmox_lxc_policy_api_token_secret }}
+    body_format: form-urlencoded
+    body:
+      digest: "{{ proxmox_lxc_policy_config.json.data.digest }}"
+      onboot: "{{ 1 if proxmox_lxc_policy_onboot | bool else 0 }}"
+      protection: "{{ 1 if proxmox_lxc_policy_protection | bool else 0 }}"
+    validate_certs: "{{ proxmox_lxc_policy_validate_certs }}"
+    follow_redirects: none
+    return_content: false
+    status_code: 200
+  register: proxmox_lxc_policy_update
+  when: >-
+    proxmox_lxc_policy_current_onboot != proxmox_lxc_policy_onboot or
+    proxmox_lxc_policy_current_protection != proxmox_lxc_policy_protection
+  no_log: true
+
+- name: Read back existing LXC configuration
+  ansible.builtin.uri:
+    url: >-
+      {{ 'https://' ~ proxmox_lxc_policy_api_host ~ ':' ~
+         proxmox_lxc_policy_api_port ~ '/api2/json/nodes/' ~
+         proxmox_lxc_policy_node ~ '/lxc/' ~ proxmox_lxc_policy_vmid ~
+         '/config' }}
+    method: GET
+    headers:
+      Authorization: >-
+        {{ 'PVEAPIToken=' ~ proxmox_lxc_policy_api_token_id ~ '=' ~
+           proxmox_lxc_policy_api_token_secret }}
+    validate_certs: "{{ proxmox_lxc_policy_validate_certs }}"
+    follow_redirects: none
+    return_content: true
+    status_code: 200
+  register: proxmox_lxc_policy_postflight
+  changed_when: false
+  no_log: true
+
+- name: Prove final existing-LXC policy
+  ansible.builtin.assert:
+    that:
+      - proxmox_lxc_policy_postflight.json.data.hostname == proxmox_lxc_policy_hostname
+      - proxmox_lxc_policy_postflight.json.data.unprivileged | int == 1
+      - proxmox_lxc_policy_postflight.json.data.onboot | bool == proxmox_lxc_policy_onboot | bool
+      - proxmox_lxc_policy_postflight.json.data.protection | bool == proxmox_lxc_policy_protection | bool
+      - >-
+        proxmox_lxc_policy_postflight.json.data.digest is
+        match('^[0-9a-f]{40}$')
+    fail_msg: "Existing LXC policy readback did not converge exactly."
+
+- name: Record redacted existing-LXC policy summary
+  ansible.builtin.set_fact:
+    proxmox_lxc_policy_summary:
+      vmid: "{{ proxmox_lxc_policy_vmid }}"
+      node: "{{ proxmox_lxc_policy_node }}"
+      hostname: "{{ proxmox_lxc_policy_hostname }}"
+      type: "{{ proxmox_lxc_policy_type }}"
+      unprivileged: true
+      onboot: "{{ proxmox_lxc_policy_onboot }}"
+      protection: "{{ proxmox_lxc_policy_protection }}"

@@ -18,6 +18,23 @@ DIGEST = "sha256:" + "a" * 64
 OTHER_DIGEST = "sha256:" + "b" * 64
 
 
+def runtime_manifest(required=("PVE_HOST",), optional=("PVE_PORT",)):
+    return {
+        "pathTemplate": "/",
+        "runtimeContract": {
+            "version": 1,
+            "production": {
+                "required": list(required),
+                "optional": list(optional),
+            },
+        },
+        "entries": [
+            {"target": name, "source": name}
+            for name in (*required, *optional)
+        ],
+    }
+
+
 def test_mcp_and_infrastructure_deployers_share_one_host_lock():
     from tools.deploy import infra_ansible_deploy
 
@@ -65,12 +82,92 @@ def test_image_reference_is_derived_from_the_validated_digest():
         deploy.image_ref("ghcr.io/attacker/image@" + DIGEST)
 
 
+def test_runtime_contract_is_parsed_from_the_exact_approved_git_object():
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append((command, kwargs))
+        return subprocess.CompletedProcess(
+            command, 0, stdout=json.dumps(runtime_manifest()), stderr=""
+        )
+
+    contract = deploy.load_runtime_contract(SHA, fake_run, {})
+
+    assert contract == deploy.RuntimeContract(
+        secret_path="/", required=("PVE_HOST",), optional=("PVE_PORT",)
+    )
+    assert calls[0][0] == [
+        "git",
+        "-C",
+        deploy.APP_REPO_ROOT,
+        "show",
+        f"{SHA}:{deploy.APP_RUNTIME_MANIFEST_PATH}",
+    ]
+    assert calls[0][1]["cwd"] is None
+
+
+@pytest.mark.parametrize(
+    ("mutate", "message"),
+    (
+        (lambda manifest: manifest.update(pathTemplate="/prod"), "root path"),
+        (
+            lambda manifest: manifest["runtimeContract"].update(version=2),
+            "schema version",
+        ),
+        (
+            lambda manifest: manifest["runtimeContract"]["production"].update(
+                required="PVE_HOST"
+            ),
+            "name lists",
+        ),
+        (
+            lambda manifest: manifest["runtimeContract"]["production"].update(
+                required=["PVE-HOST"]
+            ),
+            "invalid runtime name",
+        ),
+        (
+            lambda manifest: manifest["runtimeContract"]["production"].update(
+                required=["PVE_HOST", "PVE_HOST"]
+            ),
+            "duplicate runtime name",
+        ),
+        (
+            lambda manifest: manifest["runtimeContract"]["production"].update(
+                optional=["PVE_HOST"]
+            ),
+            "required and optional",
+        ),
+        (
+            lambda manifest: manifest.update(entries=[]),
+            "missing manifest entry",
+        ),
+    ),
+)
+def test_runtime_contract_rejects_invalid_schema_path_and_names(mutate, message):
+    manifest = runtime_manifest()
+    mutate(manifest)
+
+    with pytest.raises(ValueError, match=message):
+        deploy.parse_runtime_contract(manifest)
+
+
 def test_playbook_command_is_fixed_and_contains_no_secrets():
     command, child_env = deploy.build_playbook_invocation(
         release(),
+        runtime_contract=deploy.RuntimeContract(
+            secret_path="/",
+            required=("PVE_HOST", "PATH", "ANSIBLE_CONFIG", "GHCR_READ_TOKEN"),
+            optional=("PVE_PORT",),
+        ),
         infra_sha=OTHER_SHA,
         inventory_sha="e" * 40,
-        runtime_secrets={"PVE_HOST": "secret-runtime-value"},
+        runtime_secrets={
+            "PVE_HOST": "secret-runtime-value",
+            "PATH": "/tmp/app-controlled-path",
+            "ANSIBLE_CONFIG": "/tmp/app-controlled-ansible.cfg",
+            "GHCR_READ_TOKEN": "app-controlled-registry-collision",
+        },
         registry_secrets={
             "GHCR_READ_USERNAME": "registry-user",
             "GHCR_READ_TOKEN": "registry-secret-value",
@@ -86,21 +183,47 @@ def test_playbook_command_is_fixed_and_contains_no_secrets():
     assert command[command.index("--limit") + 1] == "proxmox-mcp-lxc"
     assert command[command.index("--tags") + 1] == "proxmox_mcp_service"
     assert f"proxmox_mcp_service_repo_ref={SHA}" in command
-    assert "proxmox_mcp_service_release_source=infra_image" in command
-    assert not any("proxmox_mcp_service_controller_repo_path" in item for item in command)
+    assert not any("proxmox_mcp_service_release_source" in item for item in command)
+    contract_vars = json.loads(command[command.index("--extra-vars") + 1])
+    assert contract_vars == {
+        "proxmox_mcp_service_required_env_names": [
+            "PVE_HOST",
+            "PATH",
+            "ANSIBLE_CONFIG",
+            "GHCR_READ_TOKEN",
+        ],
+        "proxmox_mcp_service_optional_env_names": ["PVE_PORT"],
+    }
     assert (
         "proxmox_mcp_service_image="
         "ghcr.io/viniclus/proxmox-mcp-broker@" + DIGEST
     ) in command
     assert "secret-runtime-value" not in rendered
     assert "registry-secret-value" not in rendered
-    assert child_env["PVE_HOST"] == "secret-runtime-value"
+    assert "/tmp/app-controlled-path" not in rendered
+    assert "/tmp/app-controlled-ansible.cfg" not in rendered
+    assert "app-controlled-registry-collision" not in rendered
+    assert "PVE_HOST" not in child_env
     assert child_env["GHCR_READ_TOKEN"] == "registry-secret-value"
     assert command[command.index("--private-key") + 1] == "/run/mcp-key"
     assert "proxmox_mcp_service_ssh_public_key_file=/run/mcp-key.pub" in command
     assert "PVE_SSH_PUBLIC_KEY_FILE" not in child_env
     assert child_env["PATH"] == "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin"
     assert "ANSIBLE_CONFIG" not in child_env
+    assert set(child_env) == {
+        "HOME",
+        "LANG",
+        "PATH",
+        "PROXMOX_MCP_RUNTIME_JSON",
+        "GHCR_READ_USERNAME",
+        "GHCR_READ_TOKEN",
+    }
+    assert json.loads(child_env["PROXMOX_MCP_RUNTIME_JSON"]) == {
+        "PVE_HOST": "secret-runtime-value",
+        "PATH": "/tmp/app-controlled-path",
+        "ANSIBLE_CONFIG": "/tmp/app-controlled-ansible.cfg",
+        "GHCR_READ_TOKEN": "app-controlled-registry-collision",
+    }
 
 
 def test_secret_allowlists_discard_unrelated_exports():
@@ -114,19 +237,37 @@ def test_secret_allowlists_discard_unrelated_exports():
         },
         deploy.INFRA_REQUIRED_KEYS,
     )
-    runtime = deploy.allowlisted_secrets(
+    runtime = deploy.allowlisted_runtime_secrets(
         {
-            **{name: f"value-{name}" for name in deploy.MCP_RUNTIME_REQUIRED_KEYS},
+            "PVE_HOST": "value-PVE_HOST",
             "OPENAI_API_KEY": "must-not-pass",
             "PVE_PORT": "8006",
         },
-        deploy.MCP_RUNTIME_REQUIRED_KEYS,
-        deploy.MCP_RUNTIME_OPTIONAL_KEYS,
+        deploy.RuntimeContract("/", ("PVE_HOST",), ("PVE_PORT",)),
     )
 
     assert "CLOUDFLARE_API_TOKEN" not in infra
     assert "OPENAI_API_KEY" not in runtime
     assert runtime["PVE_PORT"] == "8006"
+
+
+def test_infrastructure_allowlist_preserves_structured_multiline_ssh_keys():
+    private_key = "-----BEGIN OPENSSH PRIVATE KEY-----\nbody\n-----END OPENSSH PRIVATE KEY-----\n"
+
+    assert deploy.allowlisted_secrets(
+        {"PROXMOX_MCP_DEPLOY_KEY": private_key}, ("PROXMOX_MCP_DEPLOY_KEY",)
+    ) == {"PROXMOX_MCP_DEPLOY_KEY": private_key}
+
+
+@pytest.mark.parametrize("invalid", ("bad\x00value", "bad\rvalue", "bad\nvalue"))
+@pytest.mark.parametrize("name,required,optional", (("REQ", ("REQ",), ()), ("OPT", (), ("OPT",))))
+def test_runtime_allowlist_rejects_nul_cr_and_lf_in_required_or_optional_values(
+    invalid, name, required, optional
+):
+    with pytest.raises(RuntimeError, match=name):
+        deploy.allowlisted_runtime_secrets(
+            {name: invalid}, deploy.RuntimeContract("/", required, optional)
+        )
 
 
 def test_missing_required_secret_fails_closed_without_values_in_error():
@@ -673,12 +814,17 @@ def test_main_orchestration_uses_separate_secret_projects_and_cleans_key(monkeyp
                 "GHCR_READ_TOKEN": "registry-and-api-token",
                 "PROXMOX_MCP_SSH_PRIVATE_KEY": "mcp-ssh-key",
             }
-        return {name: f"value-{name}" for name in deploy.MCP_RUNTIME_REQUIRED_KEYS}
+        return {"PVE_HOST": "value-PVE_HOST"}
 
     monkeypatch.setattr(deploy, "deployment_lock", fake_lock)
     monkeypatch.setattr(deploy, "cleanup_stale_runtime_keys", lambda *_args: None)
     monkeypatch.setattr(deploy, "load_config", lambda: config)
     monkeypatch.setattr(deploy, "export_infisical_path", fake_export)
+    monkeypatch.setattr(
+        deploy,
+        "load_runtime_contract",
+        lambda *_args: deploy.RuntimeContract("/", ("PVE_HOST",), ()),
+    )
     monkeypatch.setattr(deploy, "temporary_deploy_key", fake_key)
     monkeypatch.setattr(deploy, "temporary_mcp_ssh_key_pair", fake_ssh_key)
     monkeypatch.setattr(
@@ -696,6 +842,10 @@ def test_main_orchestration_uses_separate_secret_projects_and_cleans_key(monkeyp
     def fake_run(command, **kwargs):
         assert key_active["value"]
         assert kwargs["env"]["GHCR_READ_TOKEN"] == "registry-and-api-token"
+        assert "PVE_HOST" not in kwargs["env"]
+        assert json.loads(kwargs["env"]["PROXMOX_MCP_RUNTIME_JSON"]) == {
+            "PVE_HOST": "value-PVE_HOST"
+        }
         return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
 
     deploy.deploy_release(SHA, DIGEST, run=fake_run, base_env={"UNTRUSTED": "x"})

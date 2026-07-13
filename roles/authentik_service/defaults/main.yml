@@ -14,9 +14,7 @@ authentik_service_ingress_source_ipv4: ""
 
 authentik_service_root: /opt/authentik
 authentik_service_config_path: /etc/authentik
-authentik_service_blueprint_contract_verified: false
-authentik_service_blueprint_src: ""
-authentik_service_blueprint_sha256: ""
+authentik_service_blueprint_enabled: false
 authentik_service_bootstrap_marker: /var/lib/authentik-service/bootstrap-complete
 
 authentik_service_public_url: ""
