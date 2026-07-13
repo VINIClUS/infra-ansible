@@ -159,6 +159,7 @@ def test_policy_put_is_digest_guarded_and_can_change_only_onboot_and_protection(
         "proxmox_lxc_policy_current_onboot != proxmox_lxc_policy_onboot or "
         "proxmox_lxc_policy_current_protection != proxmox_lxc_policy_protection"
     )
+    assert update["changed_when"] is True
 
 
 def test_policy_reads_back_and_proves_identity_and_desired_policy():

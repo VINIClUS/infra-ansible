@@ -146,6 +146,7 @@
   when: >-
     proxmox_lxc_policy_current_onboot != proxmox_lxc_policy_onboot or
     proxmox_lxc_policy_current_protection != proxmox_lxc_policy_protection
+  changed_when: true
   no_log: true
 
 - name: Read back existing LXC configuration
