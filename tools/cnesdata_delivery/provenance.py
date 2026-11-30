@@ -276,6 +276,13 @@ def _refuse_rate_limited(error):
     raise ValueError("github=rate_limited")
 
 
+class GitHubHTTPFailure(ValueError):
+    """A non-redirect HTTP status from the GitHub API; the status is retained for classification only."""
+    def __init__(self, status):
+        super().__init__("GitHub HTTP failure")
+        self.status = status
+
+
 class GitHub:
     """Fixed-host HTTP; token never follows a cross-host download redirect."""
     def __init__(self, token=None):
@@ -330,7 +337,8 @@ class GitHub:
                 self._check_time(error.headers, start)
                 return cached[1]
             _refuse_rate_limited(error)
-            require(raw and error.code in {301, 302, 303, 307}, "GitHub HTTP failure")
+            if not (raw and error.code in {301, 302, 303, 307}):
+                raise GitHubHTTPFailure(error.code)
             target = error.headers.get("Location", "")
             from urllib.parse import urlparse
             host = urlparse(target)

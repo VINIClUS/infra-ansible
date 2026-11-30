@@ -1816,7 +1816,8 @@ def publish(aws, governance, request, run, owner, files, api, guard, temp, statu
     directory.mkdir()
     (directory / "index.json").write_bytes(c.canonical(index))
     receipt = runtime._upload(directory, "lifecycle-" + request["step"], guard, temp)
-    runtime._verify_current_artifact(api, receipt, {"index.json": c.canonical(index)}, run["id"])
+    runtime._verify_current_artifact(api, receipt, {"index.json": c.canonical(index)}, run["id"],
+                                     guard=lambda: guard.check(20))
     with open(os.environ["GITHUB_OUTPUT"], "a") as output:
         for key, value in {"evidence_run_id": run["id"], "evidence_artifact_id": receipt["id"],
                            "evidence_artifact_digest": receipt["digest"], "evidence_status": status}.items():

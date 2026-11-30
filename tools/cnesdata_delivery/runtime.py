@@ -17,6 +17,15 @@ from tools.cnesdata_delivery.coordination_lease import Lease, Watchdog, mapped_d
 from tools.cnesdata_delivery.provenance import GitHub, historical_plan_governance, preflight, validate_proof
 
 UPLOAD_SHA = "043fb46d1a93c77aae656e7c1c64a875d1fc6a0a"
+VERIFY_RETRY_DELAYS = (0.5, 1.0, 1.5, 2.0, 3.0, 4.0)
+REFUSAL_CODES = frozenset({
+    "GitHub HTTP failure", "GitHub time uncertainty", "GitHub response limit", "github=rate_limited",
+    "current artifact metadata", "published artifact exact bytes", "R1 finalization deadline",
+    "R1 publication deadline; recovery_required", "finalization ownership", "watchdog cancelled/expiry",
+    "hard SDK/DNS deadline; recovery_required", "private final publication readback",
+    "private publication readback", "released publication IO capacity", "released publication ownership changed",
+    "released publication deadline", "lifecycle cancelled", "phase checkpoint superseded",
+})
 
 
 def configuration(role):
@@ -263,13 +272,34 @@ def _upload(directory, name, watchdog, temp):
     return {"id": int(values["artifact-id"]), "digest": "sha256:" + values["artifact-digest"].removeprefix("sha256:")}
 
 
-def _verify_current_artifact(api, identity, expected_files, run_id):
-    from tools.cnesdata_delivery.provenance import unzip
+def _fetch_artifact(api, identity, run_id):
+    from tools.cnesdata_delivery.provenance import GitHubHTTPFailure
     prefix = f"repos/{c.REPOSITORY}/actions/artifacts/{identity['id']}"
-    metadata = api.read(prefix)
-    c.require(metadata["digest"] == identity["digest"] and metadata["workflow_run"]["id"] == run_id
-              and not metadata["expired"], "current artifact metadata")
-    raw = api.read(prefix + "/zip", raw=True)
+    try:
+        metadata = api.read(prefix)
+        run = metadata.get("workflow_run")
+        if metadata.get("digest") != identity["digest"] or type(run) is not dict or run.get("id") != run_id:
+            return None, None
+        c.require(not metadata["expired"], "current artifact metadata")
+        return api.read(prefix + "/zip", raw=True), None
+    except GitHubHTTPFailure as failure:
+        return None, failure
+
+
+def _verify_current_artifact(api, identity, expected_files, run_id, *, guard=None):
+    """Retries only while GitHub does not yet expose the upload; rate limits and byte mismatches are final."""
+    from tools.cnesdata_delivery.provenance import unzip
+    for delay in (*VERIFY_RETRY_DELAYS, None):
+        raw, failure = _fetch_artifact(api, identity, run_id)
+        if raw is not None:
+            break
+        if delay is None:
+            if failure is not None:
+                raise failure
+            c.require(False, "current artifact metadata")
+        time.sleep(delay)
+        if guard is not None:
+            guard()
     c.require("sha256:" + c.sha(raw) == identity["digest"] and unzip(raw) == expected_files, "published artifact exact bytes")
 
 
@@ -826,7 +856,7 @@ def execute(role):
         for name, data in public_files.items():
             (public / name).write_bytes(data)
         artifact = _upload(public, f"cnesdata-{status}-{run_id}-{attempt}", watchdog, temp)
-        _verify_current_artifact(api, artifact, public_files, run_id)
+        _verify_current_artifact(api, artifact, public_files, run_id, guard=watchdog.check)
         receipt = {"receipt_version": 1, "repository": c.REPOSITORY, "run_id": run_id, "run_attempt": attempt,
                    "envelope_sha256": c.sha(raw), "index_artifact_id": artifact["id"], "index_artifact_digest": artifact["digest"],
                    "lease_evidence_sha256": evidence_hash, "checkpoint_sha256": checkpoint_hash,
@@ -836,7 +866,7 @@ def execute(role):
         receipt_bytes = c.canonical(receipt)
         (receipt_dir / "receipt.json").write_bytes(receipt_bytes)
         final = _upload(receipt_dir, f"cnesdata-{status}-receipt-{run_id}-{attempt}", watchdog, temp)
-        _verify_current_artifact(api, final, {"receipt.json": receipt_bytes}, run_id)
+        _verify_current_artifact(api, final, {"receipt.json": receipt_bytes}, run_id, guard=watchdog.check)
         watchdog.check()
         c.require(time.monotonic() < watchdog.finalization_deadline, "R1 publication deadline; recovery_required")
         with open(os.environ["GITHUB_OUTPUT"], "a") as output:
@@ -908,8 +938,15 @@ def main(role):
         else:
             execute(role)
     except Exception as error:
-        # SDK diagnostics / Terraform values / URLs are private; log only a safe type.
-        raise SystemExit("delivery gate closed: " + type(error).__name__ + "; recovery_required after any ambiguous operation") from None
+        raise SystemExit(_closed_line(error)) from None
+
+
+def _closed_line(error):
+    # SDK diagnostics / Terraform values / URLs are private; log a safe type and, only for a closed list of literals, its code.
+    code = str(error) if isinstance(error, ValueError) and str(error) in REFUSAL_CODES else None
+    name = "ValueError" if code else type(error).__name__
+    return ("delivery gate closed: " + name + (f" ({code})" if code else "")
+            + "; recovery_required after any ambiguous operation")
 
 
 def credentials(role):

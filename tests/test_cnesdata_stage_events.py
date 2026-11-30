@@ -606,6 +606,7 @@ def _api_stage_fakes(monkeypatch, world, ready, probe):
         listing["jobs"] = listing["jobs"] + [job]
         listing["total_count"] += 1
     world.ready_capability, world.uploads, world.verified, world.host, world.ready_raw = [], [], [], [], None
+    world.verify_guards = []
 
     def closed_ready_capability(**kwargs):
         world.events.append("closed_ready_capability")
@@ -630,7 +631,8 @@ def _api_stage_fakes(monkeypatch, world, ready, probe):
         return {"id": 501, "digest": "sha256:" + "a" * 64}
     monkeypatch.setattr(runtime, "_upload", upload)
     monkeypatch.setattr(runtime, "_verify_current_artifact",
-                        lambda *args: world.events.append("verify_upload") or world.verified.append(args))
+                        lambda *args, guard=None: world.events.append("verify_upload") or world.verified.append(args)
+                        or world.verify_guards.append(guard))
 
     def authenticate_host_handoff(api, owner, *, guard):
         world.events.append("authenticate_host_handoff")
@@ -1130,6 +1132,8 @@ def test_phase_b_handler_publica_o_artefato_closed_ready_com_os_tres_membros_ori
     assert sum(len(raw) for raw in files.values()) <= 1024 ** 2
     (verified,) = world.verified
     assert verified == (world.api, {"id": 501, "digest": "sha256:" + "a" * 64}, files, 4242)
+    (guard,) = world.verify_guards
+    assert callable(guard)
     (observation,) = journal._observations
     assert observation == {"kind": "closed-ready", "sha256": c.sha(world.ready_raw), "size": len(world.ready_raw)}
 
