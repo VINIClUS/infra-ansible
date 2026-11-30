@@ -244,15 +244,31 @@ def test_linha_de_saida_de_outra_excecao_continua_so_com_o_tipo(closed_gate):
     assert closed_gate(KeyError("GitHub HTTP failure")) == "delivery gate closed: KeyError" + LEGACY_TAIL
 
 
-def _literal_messages():
+def _literal_messages_in(source):
     found = set()
-    for path in sorted(TREE.rglob("*.py")):
-        for node in ast.walk(ast.parse(path.read_text())):
-            if isinstance(node, ast.Call) and getattr(node.func, "attr", getattr(node.func, "id", None)) in {"require", "ValueError", "__init__"}:
-                for argument in node.args[-1:]:
-                    if isinstance(argument, ast.Constant) and isinstance(argument.value, str):
-                        found.add(argument.value)
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Call) and getattr(node.func, "attr", getattr(node.func, "id", None)) in {"require", "ValueError", "__init__"}:
+            for argument in node.args[-1:]:
+                if isinstance(argument, ast.Constant) and isinstance(argument.value, str):
+                    found.add(argument.value)
     return found
+
+
+def _literal_messages():
+    return set().union(*(_literal_messages_in(path.read_text()) for path in sorted(TREE.rglob("*.py"))))
+
+
+def test_coletor_de_literais_enxerga_require_valueerror_e_o_construtor_da_excecao_e_ignora_valores():
+    source = (
+        "class Falha(ValueError):\n"
+        "    def __init__(self, status):\n"
+        "        super().__init__('mensagem do construtor')\n"
+        "require(ok, 'mensagem do require')\n"
+        "raise ValueError('mensagem do valueerror')\n"
+        "require(ok, f'com valor {x}')\n"
+        "require(ok, 'a' + x)\n"
+    )
+    assert _literal_messages_in(source) == {"mensagem do construtor", "mensagem do require", "mensagem do valueerror"}
 
 
 def test_lista_de_codigos_so_tem_literais_do_contrato_sem_valores():
