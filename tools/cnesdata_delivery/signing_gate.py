@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timezone
 import hashlib
 import base64
 import copy
@@ -17,7 +17,8 @@ import re
 import subprocess
 import tempfile
 import sys
-from typing import Any, cast
+import time
+from typing import Any, Callable, cast
 
 from tools.cnesdata_delivery import evidence as e
 from tools.cnesdata_delivery import ext2_transport as t
@@ -670,7 +671,13 @@ def read_retained_activation(
 
 
 def authorize_session(
-    *, governance: dict[str, Any], sts: Any, token: str, historical: bool, now: datetime
+    *,
+    governance: dict[str, Any],
+    sts: Any,
+    token: str,
+    historical: bool,
+    now: datetime,
+    clock: Callable[[], float] = time.time,
 ) -> dict[str, Any]:
     e.require(governance.get("activation_enabled") is True, "gate_disabled")
     duration = governance.get("session_duration_seconds")
@@ -702,6 +709,7 @@ def authorize_session(
             DurationSeconds=duration,
             Policy=policy,
         )
+        after = clock()
         packed = response["PackedPolicySize"]
         credentials = response["Credentials"]
         e.require(type(packed) is int and 0 <= packed <= 100, "session_capacity")
@@ -718,9 +726,9 @@ def authorize_session(
                 type(credentials.get(k)) is str and bool(credentials[k])
                 for k in ("AccessKeyId", "SecretAccessKey", "SessionToken")
             )
-            and e.date(now)
-            < e.date(credentials["Expiration"])
-            <= e.date(now) + timedelta(seconds=cast(int, duration)),
+            and e.date(now) < e.date(credentials["Expiration"])
+            and e.date(credentials["Expiration"]).timestamp()
+            <= after + cast(int, duration),
             "temporary_credentials",
         )
     except Exception:
@@ -1241,6 +1249,18 @@ def _clients(gov: dict[str, Any], historical: bool) -> dict[str, Any]:
     return clients
 
 
+def receipt_reference(value: str) -> Any:
+    e.require("\n" not in value and "\r" not in value, "receipt_reference_line")
+    return t.loads(value.encode() + b"\n", 4096)
+
+
+def _refusal(error: Exception) -> str:
+    message = error.args[0] if type(error) is ValueError and len(error.args) == 1 else None
+    if type(message) is str and re.fullmatch(r"ext2=[a-z0-9_]+", message):
+        return f" ({message})"
+    return ""
+
+
 def _output(reference: dict[str, Any]) -> None:
     raw = t.canonical(t.validate_reference(reference))
     e.require(len(raw) <= 4096, "output_size")
@@ -1310,9 +1330,7 @@ def main() -> int:
             reference = (
                 request["ext2_post_upload_receipt_v1"]
                 if historical
-                else t.loads(
-                    os.environ.get("EXT2_POST_UPLOAD_RECEIPT", "").encode(), 4096
-                )
+                else receipt_reference(os.environ.get("EXT2_POST_UPLOAD_RECEIPT", ""))
             )
             if not historical:
                 read_signing_key(clients["kms"], gov)
@@ -1332,15 +1350,18 @@ def main() -> int:
             destination.chmod(0o600)
             _output(reference)
         return 0
-    except Exception:
+    except Exception as error:
         # SDK errors, tokens, payloads, private paths and URL redirects must not
         # escape via a traceback or a command's stderr into public workflow logs.
         print(
-            "EXT2 gate rejected; reviewed recovery or missing governed facts required.",
+            f"EXT2 gate rejected{_refusal(error)};"
+            " reviewed recovery or missing governed facts required.",
             file=sys.stderr,
         )
         return 1
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    from tools.cnesdata_delivery import signing_gate
+
+    raise SystemExit(signing_gate.main())
