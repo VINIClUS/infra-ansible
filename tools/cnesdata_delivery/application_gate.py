@@ -403,7 +403,8 @@ def publish_terminal(aws, api, governance, files, guard, temp):
     (directory / "index.json").write_bytes(raw_index)
     receipt = runtime._upload(directory, "lifecycle-terminal", guard, temp)
     guard.check(20)
-    runtime._verify_current_artifact(api, receipt, {"index.json": raw_index}, run["id"])
+    runtime._verify_current_artifact(api, receipt, {"index.json": raw_index}, run["id"],
+                                     guard=lambda: guard.check(20))
     guard.check()
     return receipt
 
@@ -2953,7 +2954,7 @@ def _upload_keeper_artifact(keeper, api, run, *, name, files, guard, credential_
             (public / member).write_bytes(raw)
         receipt = runtime._upload(public, name, watchdog, temp)
     guard.check(20)
-    runtime._verify_current_artifact(api, receipt, dict(files), run["id"])
+    runtime._verify_current_artifact(api, receipt, dict(files), run["id"], guard=lambda: guard.check(20))
     guard.check()
     return receipt
 
