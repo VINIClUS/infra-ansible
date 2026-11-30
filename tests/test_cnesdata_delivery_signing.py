@@ -3,6 +3,7 @@
 import base64
 import copy
 from datetime import datetime, timezone
+import gzip
 from datetime import timedelta
 import hashlib
 import json
@@ -1836,10 +1837,12 @@ def test_cli_without_authentic_protected_governance_fails_before_sdk(gate, tmp_p
     assert "Traceback" not in result.stderr and "private-invalid" not in result.stderr
 
 
+@pytest.mark.parametrize("encoded", [False, True])
+@pytest.mark.parametrize("job", ["validate-no-creds", "sign-store-publish", "verify-handoff"])
 @pytest.mark.parametrize("ref", ["refs/heads/main", "refs/heads/develop"])
 @pytest.mark.parametrize("tampered", [False, True])
 def test_actual_workflow_bootstrap_fetches_only_api_pinned_helper_bytes(
-    tmp_path, monkeypatch, tampered, ref
+    tmp_path, monkeypatch, tampered, ref, job, encoded
 ):
     import urllib.request
     import urllib.parse
@@ -1851,13 +1854,17 @@ def test_actual_workflow_bootstrap_fetches_only_api_pinned_helper_bytes(
     )
     assert path.is_file(), "bootstrap workflow is not implemented"
     workflow = yaml.safe_load(path.read_text())
-    steps = workflow["jobs"]["validate-no-creds"]["steps"]
+    steps = workflow["jobs"][job]["steps"]
     script = next(step["run"] for step in steps if "PYBOOT" in step.get("run", ""))
     source = script.split("<<'PYBOOT'\n", 1)[1].rsplit("\nPYBOOT", 1)[0]
     gov, _, api, _ = transport_case()
     gov["activation_enabled"] = True
     env = {
-        "CNESDATA_DELIVERY_GOVERNANCE": canonical({"ext2": gov}).decode(),
+        "CNESDATA_DELIVERY_GOVERNANCE": (
+            "gz64:" + base64.b64encode(gzip.compress(canonical({"ext2": gov}), 9, mtime=0)).decode()
+            if encoded
+            else canonical({"ext2": gov}).decode()
+        ),
         "GITHUB_REPOSITORY": REPOSITORY,
         "GITHUB_EVENT_NAME": "workflow_dispatch",
         "GITHUB_REF": ref,

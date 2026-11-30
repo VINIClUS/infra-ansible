@@ -3216,9 +3216,17 @@ def test_admission_retains_artifact_digests_only_for_the_application_role(monkey
         assert seen == [inner]
 
 
+def _governance_secret(gov, encoded):
+    import base64
+    import gzip
+    raw = c.canonical(gov)
+    return "gz64:" + base64.b64encode(gzip.compress(raw, 9, mtime=0)).decode() if encoded else raw.decode()
+
+
+@pytest.mark.parametrize("encoded", [False, True])
 @pytest.mark.parametrize("purpose", ["promotion", "mode-readiness-drill"])
 @pytest.mark.parametrize("mutation", [None, "disabled", "null-fragment", "caller", "ref", "branch", "pin", "attempt", "source"])
-def test_application_reusable_bootstrap_loads_only_authenticated_pin(monkeypatch, tmp_path, purpose, mutation):
+def test_application_reusable_bootstrap_loads_only_authenticated_pin(monkeypatch, tmp_path, purpose, mutation, encoded):
     import base64
     import io
     import json
@@ -3249,7 +3257,7 @@ def test_application_reusable_bootstrap_loads_only_authenticated_pin(monkeypatch
     env = {"DELIVERY_ROLE": "application", "GITHUB_REPOSITORY": c.REPOSITORY, "GITHUB_EVENT_NAME": "workflow_dispatch",
         "GITHUB_REF": "refs/heads/develop" if mutation == "ref" else "refs/heads/main", "EXPECTED_SOURCE_SHA": product,
         "GITHUB_RUN_ID": "44", "GITHUB_RUN_ATTEMPT": "2", "GITHUB_TOKEN": "synthetic-http-token",
-        "CNESDATA_DELIVERY_GOVERNANCE": c.canonical(gov).decode()}
+        "CNESDATA_DELIVERY_GOVERNANCE": _governance_secret(gov, encoded)}
     for key, value in env.items(): monkeypatch.setenv(key, value)
     calls, downloads = [], {}
     def urlopen(request, timeout):
@@ -3279,10 +3287,12 @@ def test_application_reusable_bootstrap_loads_only_authenticated_pin(monkeypatch
 
 
 
-@pytest.mark.parametrize("role", ["plan", "deploy"])
+@pytest.mark.parametrize("encoded", [False, True])
+@pytest.mark.parametrize("role", ["plan", "deploy", "audit"])
 @pytest.mark.parametrize("purpose", ["promotion", "mode-readiness-drill"])
 @pytest.mark.parametrize("mutation", [None, "crossed-context", "disabled", "old-fragment", "ref"])
-def test_infra_reusable_bootstrap_selects_protected_application_caller(monkeypatch, tmp_path, role, purpose, mutation):
+def test_infra_reusable_bootstrap_selects_protected_application_caller(monkeypatch, tmp_path, role, purpose, mutation,
+                                                                       encoded):
     import base64
     import io
     import json
@@ -3308,7 +3318,7 @@ def test_infra_reusable_bootstrap_selects_protected_application_caller(monkeypat
     env = {"DELIVERY_ROLE": role, "GITHUB_REPOSITORY": c.REPOSITORY, "GITHUB_EVENT_NAME": "workflow_dispatch",
         "GITHUB_REF": "refs/heads/develop" if mutation == "ref" else "refs/heads/main", "EXPECTED_SOURCE_SHA": product,
         "GITHUB_RUN_ID": "44", "GITHUB_RUN_ATTEMPT": "2",
-        "GITHUB_TOKEN": "synthetic-http-token", "CNESDATA_DELIVERY_GOVERNANCE": c.canonical(gov).decode(), "PURPOSE": "application-prepare"}
+        "GITHUB_TOKEN": "synthetic-http-token", "CNESDATA_DELIVERY_GOVERNANCE": _governance_secret(gov, encoded), "PURPOSE": "application-prepare"}
     for key, value in env.items(): monkeypatch.setenv(key, value)
     downloads = []
     def urlopen(request, timeout):

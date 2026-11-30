@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import binascii
 from dataclasses import dataclass
 from datetime import datetime
 import hashlib
@@ -15,6 +16,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 import zipfile
+import zlib
 
 from tools.cnesdata_delivery.evidence import date, require, sha
 
@@ -50,6 +52,29 @@ def canonical(value: Any) -> bytes:
         )
         + "\n"
     ).encode()
+
+
+GOVERNANCE_PREFIX = b"gz64:"
+
+
+def governance_bytes(raw: bytes, maximum: int) -> bytes:
+    require(type(raw) is bytes and len(raw) > 0, "governance_size")
+    if raw[:1] == b"{":
+        require(len(raw) <= maximum, "governance_size")
+        return raw
+    require(raw.startswith(GOVERNANCE_PREFIX), "governance_prefix")
+    try:
+        compressed = base64.b64decode(raw[len(GOVERNANCE_PREFIX):], validate=True)
+        inflater = zlib.decompressobj(wbits=31)
+        data = inflater.decompress(compressed, maximum + 1)
+    except (binascii.Error, ValueError, zlib.error):
+        raise ValueError("ext2=governance_encoding") from None
+    require(len(data) <= maximum, "governance_size")
+    require(
+        inflater.eof and not inflater.unused_data and not inflater.unconsumed_tail,
+        "governance_encoding",
+    )
+    return data
 
 
 def closed(value: Any, fields: set[str] | frozenset[str]) -> dict[str, Any]:

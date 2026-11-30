@@ -500,6 +500,15 @@ def _pairs(pairs):
     return value
 
 
+def governance_bytes(raw, limit):
+    from tools.cnesdata_delivery.ext2_transport import governance_bytes as decode
+    return decode(raw, limit)
+
+
+def governance(raw, limit):
+    return loads(governance_bytes(raw, limit), canonical=True, limit=limit)
+
+
 def loads(data, *, state=False, canonical=False, limit=LIMIT):
     require(type(data) is bytes and len(data) <= limit and not data.startswith(b"\xef\xbb\xbf"), "JSON size/BOM")
     def number(token):

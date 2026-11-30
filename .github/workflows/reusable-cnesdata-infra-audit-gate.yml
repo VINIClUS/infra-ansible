@@ -79,7 +79,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 - <<'PYBOOT'
-          import base64, json, os, re, urllib.request
+          import base64, json, os, re, urllib.request, zlib
           from pathlib import Path
           role = os.environ["DELIVERY_ROLE"]
           repo = "VINIClUS/CnesData"
@@ -102,7 +102,13 @@ jobs:
           name = "infra-apply.yml"
           assert os.environ["PURPOSE"] in lifecycle
           if os.environ["PURPOSE"] in lifecycle:
-              gov = json.loads(os.environ["CNESDATA_DELIVERY_GOVERNANCE"])
+              governance_raw = os.environ["CNESDATA_DELIVERY_GOVERNANCE"].encode()
+              if governance_raw.startswith(b"gz64:"):
+                  inflater = zlib.decompressobj(wbits=31)
+                  governance_raw = inflater.decompress(base64.b64decode(governance_raw[5:], validate=True), 262145)
+                  assert inflater.eof and not inflater.unused_data and not inflater.unconsumed_tail
+              assert governance_raw[:1] == b"{" and 0 < len(governance_raw) <= 262144
+              gov = json.loads(governance_raw)
               assert gov.get("activation_enabled") is True and gov.get("lifecycle_enabled") is True
               assert type(gov.get("application_configuration")) is dict
               fragment = gov.get("application_fragment")

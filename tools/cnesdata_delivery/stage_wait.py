@@ -380,6 +380,11 @@ def _producers(api, run, governance, request):
     return found
 
 
+def _governance():
+    import json
+    return json.loads(c.governance_bytes(os.environ["CNESDATA_DELIVERY_GOVERNANCE"].encode(), 262144))
+
+
 def main():
     """Workflow entry: wait for the marker, export the bound owner for the later lease check, print one timing line."""
     import json
@@ -396,7 +401,7 @@ def main():
     setup = int(began - c.instant(job["started_at"]))
     try:
         require_rate_limit(api)
-        _wait_and_export(api, run, job, stage, lc.stage_windows(json.loads(os.environ["CNESDATA_DELIVERY_GOVERNANCE"])), began)
+        _wait_and_export(api, run, job, stage, lc.stage_windows(_governance()), began)
     finally:
         print(timing_line(stage, setup_seconds=setup, wait_seconds=int(time.time() - began), rate=getattr(api, "rate", None)))
 
@@ -405,7 +410,7 @@ def _wait_and_export(api, run, job, stage, windows, began):
     import json
     index = wait_for_stage(api, run, job=job, stage=stage, windows=windows)
     request = json.loads(os.environ["REQUEST_DESCRIPTOR"])
-    producers = _producers(api, run, json.loads(os.environ["CNESDATA_DELIVERY_GOVERNANCE"]), request)
+    producers = _producers(api, run, _governance(), request)
     from tools.cnesdata_delivery import plan_inputs
     own = (plan_inputs.artifact_name(request["step"], run["id"], run["run_attempt"]), c.instant(job["started_at"])) if getattr(producers, "role", None) == "plan" else None
     wait_for_payloads(api, run, producers=producers, plan_inputs=own,
