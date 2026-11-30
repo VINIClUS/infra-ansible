@@ -108,7 +108,7 @@ def payload_references(api, run, payloads, input_jobs):
 def admission(role, *, resolve_payloads=True):
     raw = os.environ.get("CNESDATA_DELIVERY_GOVERNANCE", "").encode()
     c.require(raw, "protected governance absent; lifecycle disabled")
-    governance = c.loads(raw, canonical=True, limit=262144)
+    governance = c.governance(raw, 262144)
     if role == "application":
         lc.stage_windows(governance)
     c.require("application_product_source_manifest" not in governance, "inline product source manifest")

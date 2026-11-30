@@ -22,7 +22,7 @@ UPLOAD_SHA = "043fb46d1a93c77aae656e7c1c64a875d1fc6a0a"
 def configuration(role):
     data = os.environ.get("CNESDATA_DELIVERY_GOVERNANCE", "").encode()
     c.require(bool(data), "reviewed protected governance absent; Production closed")
-    value = c.loads(data, canonical=True, limit=65536)
+    value = c.governance(data, 65536)
     c.require(value.get("authority") == "infra-ansible#28/6715994616+6716076093+6716241666+6716490764+6716699477+6718141241+6718506538" and
               value.get("activation_enabled") is True, "governance authority/activation")
     c.require(value.get("region") == "us-east-2" and set(value["roles"]) == {"plan", "deploy"}

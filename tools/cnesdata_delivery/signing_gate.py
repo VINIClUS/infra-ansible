@@ -917,7 +917,10 @@ def _utc() -> datetime:
 def _configuration() -> tuple[dict[str, Any], dict[str, Any], t.GitHubClient]:
     # Reuse the existing protected environment variable. No new secret, public
     # caller-selected role, SDK endpoint, script, backend or session policy input.
-    root = t.loads(os.environ.get("CNESDATA_DELIVERY_GOVERNANCE", "").encode(), 65536)
+    root = t.loads(
+        t.governance_bytes(os.environ.get("CNESDATA_DELIVERY_GOVERNANCE", "").encode(), 65536),
+        65536,
+    )
     e.require(
         type(root) is dict and type(root.get("ext2")) is dict,
         "protected_governance_absent",

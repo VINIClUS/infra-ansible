@@ -1,5 +1,7 @@
 """Owner CLI: governance documents under the write ceilings, cross-checks and the release guard."""
 import argparse
+import base64
+import gzip
 import sys
 from pathlib import Path
 
@@ -35,10 +37,13 @@ HYDRATED_KEYS = frozenset(("lifecycle_steps", "source_closure", "application_coo
 REFERENCES = ("lifecycle_steps_sha256", "source_closure_sha256")
 
 
-def render(document, ceiling=CLI_CEILING):
-    """Args: governance document, ceiling in bytes. Returns: canonical bytes. Raises: ValueError over the ceiling."""
+def render(document, ceiling=CLI_CEILING, encoding=None):
+    """Args: governance document, ceiling in bytes, encoding None or gz64. Returns: secret bytes. Raises: ValueError."""
     c.require(ceiling <= SECRET_CEILING, f"write ceiling above the secret ceiling ceiling={ceiling}")
+    c.require(encoding in (None, "gz64"), f"governance encoding={encoding}")
     raw = c.canonical(document)
+    if encoding == "gz64":
+        raw = b"gz64:" + base64.b64encode(gzip.compress(raw, 9, mtime=0))
     c.require(len(raw) <= ceiling, f"governance above the write ceiling size={len(raw)} ceiling={ceiling}")
     return raw
 
