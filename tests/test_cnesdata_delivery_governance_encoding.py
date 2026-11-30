@@ -137,11 +137,13 @@ def test_espera_de_estagio_le_a_governanca_gz64(monkeypatch, tmp_path):
     assert seen == [DOCUMENT, DOCUMENT]
 
 
-def test_signing_gate_le_a_governanca_gz64_e_segue_para_o_contrato_ext2(monkeypatch):
-    from test_cnesdata_delivery_signing import transport_case
+def test_signing_gate_le_a_governanca_gz64_e_segue_para_o_contexto(monkeypatch):
     from tools.cnesdata_delivery import signing_gate
-    gov = transport_case()[0]
-    gov["activation_enabled"] = True
+    sections = ("storage", "provenance", "authorization", "signing", "crypto", "consumer", "history")
+    gov = {name: {} for name in sections} | {
+        "authority": "infra-ansible#29/6727502727", "activation_enabled": True, "session_duration_seconds": 900}
+    for name in ("GITHUB_REPOSITORY", "GITHUB_EVENT_NAME", "GITHUB_REF"):
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("CNESDATA_DELIVERY_GOVERNANCE", gz64(t.canonical({"ext2": gov})).decode())
-    with pytest.raises(ValueError, match="ext2=protected_governance_contract"):
+    with pytest.raises(ValueError, match="ext2=runtime_context"):
         signing_gate._configuration()
