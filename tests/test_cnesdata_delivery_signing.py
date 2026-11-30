@@ -1,5 +1,6 @@
 """EXT2 offline signing behavior. Synthetic adapters never stand in for production authority."""
 
+import ast
 import base64
 import copy
 from datetime import datetime, timezone
@@ -10,9 +11,12 @@ import json
 from pathlib import Path
 import shutil
 import os
+import re
+import runpy
 import sys
 import subprocess
 import io
+import warnings
 import zipfile
 from types import SimpleNamespace
 
@@ -1608,7 +1612,12 @@ def test_single_owned_role_uses_exact_inline_session_and_temporary_credentials(
     now = datetime(2027, 1, 1, tzinfo=timezone.utc)
     sts = STS(now)
     result = gate.authorize_session(
-        governance=gov, sts=sts, token="synthetic-oidc", historical=historical, now=now
+        governance=gov,
+        sts=sts,
+        token="synthetic-oidc",
+        historical=historical,
+        now=now,
+        clock=now.timestamp,
     )
     assert len(sts.calls) == 1
     parameters = sts.calls[0]
@@ -2108,3 +2117,181 @@ def test_operator_root_signs_but_an_account_role_with_iam_sign_does_not(ext2_nat
     del mutant["Statement"][-1]["Condition"]["ArnEquals"]
     assert signs(other, policy=mutant)
     assert not signs(other, policy=mutant, identity_allows=False)
+
+
+FIXED = datetime(2027, 1, 1, tzinfo=timezone.utc)
+REJECTED = "; reviewed recovery or missing governed facts required.\n"
+
+
+def _activation_verify(gate, monkeypatch, gov, api):
+    seen = []
+    request = {"request_version": 1, "mode": "activation", "source_sha": SOURCE}
+    consumer = SimpleNamespace(render=lambda verified, governance: {"rendered": True})
+    monkeypatch.setattr(gate, "_configuration", lambda: (gov, request, api))
+    monkeypatch.setattr(gate, "_selection", lambda current, request: current)
+    monkeypatch.setattr(gate, "_load_consumer", lambda current, request, github: consumer)
+    monkeypatch.setattr(gate, "_clients", lambda current, historical: {"kms": None, "s3": None})
+    monkeypatch.setattr(gate, "read_signing_key", lambda kms, current: b"")
+    monkeypatch.setattr(
+        gate, "verify_ext2_reference", lambda reference, **kwargs: seen.append(reference)
+    )
+    monkeypatch.setattr(gate, "_utc", lambda: FIXED)
+    monkeypatch.setattr(sys, "argv", ["signing_gate", "verify"])
+    return seen
+
+
+def _github_output_value(gate, reference, output):
+    gate._output(reference)
+    line = output.read_text()
+    output.write_text("")
+    name, value = line.removesuffix("\n").split("=", 1)
+    assert name == "ext2_post_upload_receipt_v1"
+    return line, value
+
+
+def test_verify_de_activation_aceita_o_receipt_como_o_output_escreve(
+    gate, tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    gov, reference, api, _ = transport_case()
+    output = tmp_path / "github-output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    line, value = _github_output_value(gate, reference, output)
+    monkeypatch.setenv("EXT2_POST_UPLOAD_RECEIPT", value)
+    seen = _activation_verify(gate, monkeypatch, gov, api)
+    assert gate.main() == 0
+    assert seen == [reference] and output.read_text() == line
+
+
+@pytest.mark.parametrize(
+    ("change", "code"),
+    [
+        ("newline", "ext2=receipt_reference_line"),
+        ("carriage", "ext2=receipt_reference_line"),
+        ("noncanonical", "ext2=noncanonical_json"),
+    ],
+)
+def test_verify_de_activation_recusa_receipt_com_quebra_ou_nao_canonico(
+    gate, tmp_path, monkeypatch, capsys, change, code
+):
+    monkeypatch.chdir(tmp_path)
+    gov, reference, api, _ = transport_case()
+    output = tmp_path / "github-output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    _, value = _github_output_value(gate, reference, output)
+    middle = len(value) // 2
+    value = {
+        "newline": value[:middle] + "\n" + value[middle:],
+        "carriage": value + "\r",
+        "noncanonical": value.replace(",", ", ", 1),
+    }[change]
+    monkeypatch.setenv("EXT2_POST_UPLOAD_RECEIPT", value)
+    seen = _activation_verify(gate, monkeypatch, gov, api)
+    assert gate.main() == 1
+    assert seen == [] and output.read_text() == ""
+    assert capsys.readouterr().err == f"EXT2 gate rejected ({code})" + REJECTED
+
+
+def _authorize(gate, crypto, expiration, after):
+    gov = signing_case(crypto)[0]
+    gov["session_duration_seconds"] = 900
+    sts = STS(expiration - timedelta(seconds=900))
+
+    def clock():
+        return after if sts.calls else FIXED.timestamp()
+
+    return gate.authorize_session(
+        governance=gov,
+        sts=sts,
+        token="synthetic-oidc",
+        historical=False,
+        now=FIXED,
+        clock=clock,
+    )
+
+
+def test_sessao_aceita_expiracao_emitida_depois_de_virar_o_segundo(gate, crypto):
+    expiration = FIXED + timedelta(seconds=901)
+    result = _authorize(gate, crypto, expiration, FIXED.timestamp() + 1.25)
+    assert result["Expiration"] == expiration
+
+
+@pytest.mark.parametrize(
+    ("expiration", "after"),
+    [
+        (FIXED + timedelta(seconds=902), FIXED.timestamp() + 1.25),
+        (FIXED, FIXED.timestamp() + 1.25),
+        (FIXED - timedelta(seconds=1), FIXED.timestamp()),
+    ],
+)
+def test_sessao_recusa_expiracao_fora_da_janela_lida_depois_do_sts(
+    gate, crypto, expiration, after
+):
+    with pytest.raises(ValueError, match="^ext2=session_rejected$"):
+        _authorize(gate, crypto, expiration, after)
+
+
+@pytest.mark.parametrize(
+    ("error", "shown"),
+    [
+        (ValueError("ext2=session_rejected"), "ext2=session_rejected"),
+        (ValueError("ext2=s3://bucket/key"), None),
+        (ValueError("ext2=Token-Value"), None),
+        (ValueError("activation=admission_binding"), None),
+        (RuntimeError("ext2=session_rejected"), None),
+        (ValueError("ext2=session_rejected", "extra"), None),
+    ],
+)
+def test_linha_de_recusa_mostra_so_o_codigo_literal_do_contrato(
+    gate, monkeypatch, capsys, error, shown
+):
+    def fail():
+        raise error
+
+    monkeypatch.setattr(gate, "_configuration", fail)
+    monkeypatch.setattr(sys, "argv", ["signing_gate", "verify"])
+    assert gate.main() == 1
+    prefix = f"EXT2 gate rejected ({shown})" if shown else "EXT2 gate rejected"
+    assert capsys.readouterr().err == prefix + REJECTED
+
+
+def _called(node):
+    target = node.func
+    return target.id if isinstance(target, ast.Name) else getattr(target, "attr", None)
+
+
+def test_toda_mensagem_ext2_alcancavel_pelo_gate_e_literal_simples():
+    root = Path(__file__).resolve().parents[1] / "tools" / "cnesdata_delivery"
+    literals, dynamic = 0, []
+    for name in ("signing_gate", "evidence", "ext2_transport"):
+        for node in ast.walk(ast.parse((root / f"{name}.py").read_text())):
+            if isinstance(node, ast.Call) and _called(node) == "require":
+                message = node.args[1] if len(node.args) > 1 else None
+                assert isinstance(message, ast.Constant), (name, node.lineno)
+                assert re.fullmatch(r"[a-z0-9_]+", message.value), (name, node.lineno)
+                literals += 1
+            if isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call):
+                if _called(node.exc) != "ValueError" or not node.exc.args:
+                    continue
+                text = node.exc.args[0]
+                if isinstance(text, ast.Constant) and type(text.value) is str:
+                    if text.value.startswith("ext2="):
+                        assert re.fullmatch(r"ext2=[a-z0-9_]+", text.value), node.lineno
+                        literals += 1
+                else:
+                    dynamic.append((name, ast.unparse(text)))
+    assert literals > 150
+    assert dynamic == [("evidence", "'ext2=' + message")]
+
+
+def test_cli_executa_o_modulo_canonico_que_o_consumidor_importa(monkeypatch):
+    from tools.cnesdata_delivery import signing_gate
+
+    calls = []
+    monkeypatch.setattr(signing_gate, "main", lambda: calls.append(True) or 7)
+    monkeypatch.setattr(sys, "argv", ["signing_gate", "verify"])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        with pytest.raises(SystemExit) as exited:
+            runpy.run_module("tools.cnesdata_delivery.signing_gate", run_name="__main__")
+    assert exited.value.code == 7 and calls == [True]
