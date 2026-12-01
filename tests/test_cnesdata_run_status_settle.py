@@ -364,8 +364,7 @@ def test_host_gate_confere_a_identidade_do_run_da_acao_fisica_na_leitura_final(m
 
 
 ASSERCAO_DE_STATUS = re.compile(r'\brun\["status"\]\s*==\s*"in_progress"|verify_run\(\s*[^)]*caller=True')
-LEITURA_DE_RUN = re.compile(r"/attempts/\{")
-RECEBEM_O_RUN_JA_ESTABILIZADO = {"provenance.py:application_caller"}
+LEITURA_DE_RUN = re.compile(r"/attempts/\{[^}]*\}(?!/)")
 
 
 def funcoes_com_leitura_unica():
@@ -378,7 +377,7 @@ def funcoes_com_leitura_unica():
             texto = ast.get_source_segment(fonte, no)
             if LEITURA_DE_RUN.search(texto) and ASSERCAO_DE_STATUS.search(texto) and "read_caller_run(" not in texto:
                 achados.append(f"{caminho.name}:{no.name}")
-    return [nome for nome in achados if nome not in RECEBEM_O_RUN_JA_ESTABILIZADO]
+    return achados
 
 
 def test_nenhum_caminho_de_gate_afirma_o_status_do_run_em_uma_unica_leitura():
