@@ -22,7 +22,7 @@ from tools.cnesdata_delivery import drift_handoff
 from tools.cnesdata_delivery import lifecycle_contract as lc
 from tools.cnesdata_delivery.aws_boundary import AWS, S3LeaseStore
 from tools.cnesdata_delivery.coordination_lease import Watchdog
-from tools.cnesdata_delivery.provenance import GitHub, lifecycle_artifact
+from tools.cnesdata_delivery.provenance import GitHub, lifecycle_artifact, read_caller_run
 
 
 def source_admission(governance, api, role, source, run_id, attempt):
@@ -37,7 +37,7 @@ def source_admission(governance, api, role, source, run_id, attempt):
     c.require(purpose in lc.APPLICATION_CONTEXTS and governance["context_kind"] == lc.APPLICATION_CONTEXTS[purpose],
               "application purpose/context")
     caller = lc.APPLICATION_CALLERS[purpose]
-    run = api.read(f"repos/{c.REPOSITORY}/actions/runs/{run_id}/attempts/{attempt}")
+    run = read_caller_run(api, f"repos/{c.REPOSITORY}/actions/runs/{run_id}/attempts/{attempt}")
     c.require(run["id"] == run_id and run["run_attempt"] == attempt and run["head_sha"] == source
               and run["repository"]["full_name"] == c.REPOSITORY and run["event"] == "workflow_dispatch"
               and run["path"].split("@")[0] == caller["workflow_path"] and run["head_branch"] == "main"

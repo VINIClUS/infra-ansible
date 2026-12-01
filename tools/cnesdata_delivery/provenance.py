@@ -19,6 +19,24 @@ from tools.cnesdata_delivery.contract import (
 BASE_CHECKS = {"source-develop-checks", "artifact-origin-attempt-expiry", "dependency-pins",
                "toolchain-lock-selections", "backend-identity-workspace", "policy-evaluation",
                "cost-ledger-purpose-scope", "drift-baseline"}
+RUN_SETTLE_SECONDS = 30
+RUN_SETTLE_POLL_SECONDS = 3
+RUN_SETTLE_STATUSES = frozenset({"waiting", "queued"})
+
+
+def read_caller_run(api, path, *, sleep=None, clock=None):
+    """Re-read the caller run attempt while GitHub reports its transient waiting or queued status.
+
+    Args: GitHub reader, run attempt path, optional sleep and monotonic clock. Returns: the last read, which the
+    caller still checks for in_progress and for identity; the bound running out returns the last transient read.
+    """
+    sleep, clock = sleep or time.sleep, clock or time.monotonic
+    deadline = clock() + RUN_SETTLE_SECONDS
+    while True:
+        run = api.read(path)
+        if run["status"] not in RUN_SETTLE_STATUSES or clock() + RUN_SETTLE_POLL_SECONDS > deadline:
+            return run
+        sleep(RUN_SETTLE_POLL_SECONDS)
 
 
 def lifecycle_artifact(api, reference, now, *, source, run_id, attempt, producer_name, artifact_name, application_purpose="promotion"):

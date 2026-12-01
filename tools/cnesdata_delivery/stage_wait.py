@@ -211,6 +211,8 @@ GOVERNED_GRID_SECONDS = 60
 OWN_JOB_READS_PER_G_JOB = 1
 NON_CONSUMER_PAYLOAD_READS = 2 + PRODUCERS_READS
 UNMODELED_RESIDUAL_READS = 20
+RUN_SETTLE_REREADS = 10
+RUN_SETTLE_FIRST_READS = sum(G_JOBS.values()) + 2
 P40_PUBLISH_READS = 3
 P40_CALLER_ARTIFACT_READS = 1 + LIFECYCLE_ARTIFACT_READS
 P40_READER_READS = 4
@@ -251,7 +253,7 @@ def rest_model(hit_rates=None, *, windows, prepare_open=0, include_keeper=True):
     opens, end = _stage_opens(windows, prepare_open)
     seconds = [0.0] * (end + 1)
     names = ("keeper", "marker_waiters", "payload_waiters", "admission", "probes", "own_job", "non_consumers",
-             "plan_inputs_keeper", "plan_inputs_reader")
+             "plan_inputs_keeper", "plan_inputs_reader", "run_settle")
     totals = dict.fromkeys(names, 0.0) | {"residual": UNMODELED_RESIDUAL_READS}
 
     def add(component, start, stop, cost, every=POLL_SECONDS):
@@ -268,6 +270,7 @@ def rest_model(hit_rates=None, *, windows, prepare_open=0, include_keeper=True):
         add("keeper", 0, P40_WAIT_SECONDS, P40_WAIT_READS_PER_POLL * jobs, POLL_SECONDS)
         for stage in opens:
             point("keeper", opens[stage], HANDLER_READS_PER_STAGE)
+    point("run_settle", 0, RUN_SETTLE_REREADS * RUN_SETTLE_FIRST_READS)
     for stage, count in G_JOBS.items():
         point("plan_inputs_keeper", opens[stage], P40_KEEPER_STAGE_READS[stage])
         point("plan_inputs_reader", opens[stage], P40_READER_READS * P40_PLAN_JOBS[stage])

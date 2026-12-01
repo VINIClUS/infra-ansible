@@ -79,7 +79,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 - <<'PYBOOT'
-          import base64, json, os, re, urllib.request, zlib
+          import base64, json, os, re, time, urllib.request, zlib
           from pathlib import Path
           repo = "VINIClUS/CnesData"
           assert os.environ["DELIVERY_ROLE"] == "application"
@@ -109,8 +109,13 @@ jobs:
                           "Accept": "application/vnd.github+json"})
               with urllib.request.urlopen(request, timeout=20) as response:
                   return json.loads(response.read(2097152))
-          run = get(repo + "/actions/runs/" + os.environ["GITHUB_RUN_ID"]
-                  + "/attempts/" + os.environ["GITHUB_RUN_ATTEMPT"])
+          deadline = time.monotonic() + 30
+          while True:
+              run = get(repo + "/actions/runs/" + os.environ["GITHUB_RUN_ID"]
+                      + "/attempts/" + os.environ["GITHUB_RUN_ATTEMPT"])
+              if run["status"] not in ("waiting", "queued") or time.monotonic() + 3 > deadline:
+                  break
+              time.sleep(3)
           assert run["head_sha"] == os.environ["EXPECTED_SOURCE_SHA"]
           assert run["run_attempt"] == int(os.environ["GITHUB_RUN_ATTEMPT"])
           assert run["repository"]["full_name"] == repo and run["event"] == "workflow_dispatch"

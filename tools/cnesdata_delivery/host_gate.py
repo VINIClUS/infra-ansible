@@ -2136,19 +2136,50 @@ def verify_run(run, reference, *, caller=False):
         )
 
 
-def live_caller(caller, api):
+RUN_SETTLE_SECONDS = 30
+RUN_SETTLE_POLL_SECONDS = 3
+RUN_SETTLE_STATUSES = frozenset({"waiting", "queued"})
+
+
+def read_caller_run(api, path, *, sleep=None, clock=None):
+    """Re-read the caller run attempt while GitHub reports its transient waiting or queued status.
+
+    Args: GitHub reader, run attempt path, optional sleep and monotonic clock. Returns: the last read, which
+    verify_run still checks; the bound running out returns the last transient read.
+    """
+    sleep, clock = sleep or time.sleep, clock or time.monotonic
+    deadline = clock() + RUN_SETTLE_SECONDS
+    while True:
+        run = api.read(path)
+        if (
+            run["status"] not in RUN_SETTLE_STATUSES
+            or clock() + RUN_SETTLE_POLL_SECONDS > deadline
+        ):
+            return run
+        sleep(RUN_SETTLE_POLL_SECONDS)
+
+
+def live_caller(caller, api, *, sleep=None, clock=None):
     """The caller run exists only after dispatch and a rerun changes its attempt.
 
     Owner governance is written before dispatch, so it cannot select the run: the
-    unique in-progress manual run of the caller workflow at the source does.
+    unique in-progress manual run of the caller workflow at the source does. An empty
+    listing is re-read within the run settle bound, since a waiting run is not listed.
     """
     name = caller["workflow_path"].rsplit("/", 1)[-1]
-    listing = api.read(
+    path = (
         f"repos/{REPOSITORY}/actions/workflows/{name}/runs?branch=main"
         f"&event=workflow_dispatch&status=in_progress&head_sha={caller['source_sha']}"
         "&per_page=100"
     )
-    runs = listing["workflow_runs"]
+    sleep, clock = sleep or time.sleep, clock or time.monotonic
+    deadline = clock() + RUN_SETTLE_SECONDS
+    while True:
+        listing = api.read(path)
+        runs = listing["workflow_runs"]
+        if runs or clock() + RUN_SETTLE_POLL_SECONDS > deadline:
+            break
+        sleep(RUN_SETTLE_POLL_SECONDS)
     require(
         type(runs) is list and integer(listing["total_count"]) == len(runs) == 1,
         "unique live caller run",
@@ -2266,8 +2297,9 @@ def authenticate_request(request, governance, api, now):
         "original bytes mismatch",
     )
     caller = b["caller"] = live_caller(b["caller"], api)
-    run = api.read(
-        f"repos/{REPOSITORY}/actions/runs/{caller['run_id']}/attempts/{caller['run_attempt']}"
+    run = read_caller_run(
+        api,
+        f"repos/{REPOSITORY}/actions/runs/{caller['run_id']}/attempts/{caller['run_attempt']}",
     )
     verify_run(run, caller, caller=True)
     path = b["approval"]["repository"] + "/" + b["approval"]["reusable_path"]
@@ -4984,7 +5016,7 @@ def admit_physical_action(binding, governance=None, api=None, clock=None):
     run_path = (
         prefix + f"actions/runs/{caller['run_id']}/attempts/{caller['run_attempt']}"
     )
-    run = api.read(run_path)
+    run = read_caller_run(api, run_path)
     verify_run(run, caller, caller=True)
     jobs = api.read(run_path + "/jobs?per_page=100")
     require(
