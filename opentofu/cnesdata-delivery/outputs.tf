@@ -49,12 +49,12 @@ output "application_promotion" {
     }
     delegations   = local.application_delegations
     trust_sha256  = sha256(aws_iam_role.application[0].assume_role_policy)
-    policy_sha256 = sha256(aws_iam_role_policy.application[0].policy)
+    policy_sha256 = sha256(jsonencode(jsondecode(aws_iam_role_policy.application[0].policy)))
     enabled_until = var.application_promotion.enabled_until
     }, { for key, value in {
       predecessor_reads = local.application_predecessor == null ? null : merge(local.application_predecessor, {
         object_arns   = local.application_history_arns
-        policy_sha256 = sha256(aws_iam_role_policy.application_history[0].policy)
+        policy_sha256 = sha256(jsonencode(jsondecode(aws_iam_role_policy.application_history[0].policy)))
       })
   } : key => value if value != null })
 }
