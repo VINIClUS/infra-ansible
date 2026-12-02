@@ -19,8 +19,8 @@ from tools.cnesdata_delivery.contract import (
 BASE_CHECKS = {"source-develop-checks", "artifact-origin-attempt-expiry", "dependency-pins",
                "toolchain-lock-selections", "backend-identity-workspace", "policy-evaluation",
                "cost-ledger-purpose-scope", "drift-baseline"}
-RUN_SETTLE_SECONDS = 30
-RUN_SETTLE_POLL_SECONDS = 3
+RUN_SETTLE_SECONDS = 600
+RUN_SETTLE_POLL_SECONDS = 30
 RUN_SETTLE_STATUSES = frozenset({"waiting", "queued"})
 
 

@@ -267,20 +267,21 @@ def test_janelas_recusam_vetor_com_campo_extra_ou_ausente():
         lc.governed_windows(value)
 
 
-def test_teto_da_soma_cabe_na_credencial_e_no_timeout_do_job_do_application():
+def test_teto_da_soma_cabe_na_credencial_e_no_timeout_do_job_do_application_depois_da_espera_do_boot():
     import inspect
     from pathlib import Path
 
     import yaml
 
     from tools.cnesdata_delivery.lifecycle_runtime import oidc_credentials
+    from tools.cnesdata_delivery.provenance import RUN_SETTLE_SECONDS
     workflow = Path(__file__).resolve().parents[1] / ".github/workflows/reusable-cnesdata-application-gate.yml"
     job_timeout = yaml.safe_load(workflow.read_text())["jobs"]["execute"]["timeout-minutes"] * 60
     credential = inspect.signature(oidc_credentials).parameters["duration"].default
     worst_close_after_acquire = 900 - 158
     fixed = lc.STAGE_SUM_CEILING + lc.FINAL_RESERVE
     assert worst_close_after_acquire + fixed + 120 < credential
-    assert job_timeout - worst_close_after_acquire - fixed >= 300
+    assert job_timeout - RUN_SETTLE_SECONDS - worst_close_after_acquire - fixed >= 300
 
 
 def _host():
