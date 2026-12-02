@@ -418,11 +418,13 @@ with a public index. The changes are:
   created after that job started, matching metadata and digest, the private index of step
   `plan-inputs-<plan step>` with the lease owner and generation, and `inputs.json` as the only
   member. The P35 wait checks the artifact's presence in its same conditional listing.
-- REST budget. The model adds 55 point reads, the wait's polling and up to 170 re-reads of the
-  caller run while GitHub still reports it waiting after the approval (10 per first source
-  gate and boot, 30 s at 3 s). The governed worst rolling hour is about 2700 of 3000 requests at
-  the measured hit rates and 3897 of 4500 without the jobs credit (60 and 90 percent of the
-  assumed 5000 per hour).
+- REST budget. The model adds 55 point reads, the wait's polling and up to 340 re-reads of the
+  caller run while GitHub still reports it waiting after the approval (20 per first source
+  gate and boot, 600 s at 30 s). GitHub can register the production deployments of one run in
+  batches, so the run stays waiting until the last batch is approved; the application job's
+  55-minute timeout grew to 65 minutes to keep that wait outside the stage budget. The governed
+  worst rolling hour is about 2870 of 3000 requests at the measured hit rates and 4067 of 4500
+  without the jobs credit (60 and 90 percent of the assumed 5000 per hour).
 - Checkpoint origins. The deploy checkpoint gains `previous_checkpoint_sha256`, equal to the
   approval's `checkpoint_sha256`. `bootstrap_hop` admits a one-hop chain: the checkpoint of this
   run's observer-bootstrap deploy, or of the same-chain operational plan that republishes it,

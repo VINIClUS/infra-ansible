@@ -62,7 +62,7 @@ jobs:
     environment: production
     env:
       CNESDATA_DELIVERY_GOVERNANCE: ${{ secrets.CNESDATA_DELIVERY_GOVERNANCE }}
-    timeout-minutes: 55
+    timeout-minutes: 65
     permissions:
       contents: read
       actions: read
@@ -109,13 +109,13 @@ jobs:
                           "Accept": "application/vnd.github+json"})
               with urllib.request.urlopen(request, timeout=20) as response:
                   return json.loads(response.read(2097152))
-          deadline = time.monotonic() + 30
+          deadline = time.monotonic() + 600
           while True:
               run = get(repo + "/actions/runs/" + os.environ["GITHUB_RUN_ID"]
                       + "/attempts/" + os.environ["GITHUB_RUN_ATTEMPT"])
-              if run["status"] not in ("waiting", "queued") or time.monotonic() + 3 > deadline:
+              if run["status"] not in ("waiting", "queued") or time.monotonic() + 30 > deadline:
                   break
-              time.sleep(3)
+              time.sleep(30)
           assert run["head_sha"] == os.environ["EXPECTED_SOURCE_SHA"]
           assert run["run_attempt"] == int(os.environ["GITHUB_RUN_ATTEMPT"])
           assert run["repository"]["full_name"] == repo and run["event"] == "workflow_dispatch"

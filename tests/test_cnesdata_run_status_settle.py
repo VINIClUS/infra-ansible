@@ -97,12 +97,50 @@ def leitura_unica(sequencia):
     return SimpleNamespace(read=read), leituras
 
 
-def test_limite_e_intervalo_da_releitura_sao_30_e_3_segundos_nos_tres_leitores():
+INICIO = Relogio().agora
+POLL = provenance.RUN_SETTLE_POLL_SECONDS
+
+
+def status_no_tempo(relogio, aprovacao):
+    return "in_progress" if relogio.agora - INICIO >= aprovacao else "waiting"
+
+
+def leitura_no_tempo(relogio, aprovacao):
+    leituras = []
+
+    def read(path, **_):
+        leituras.append(path)
+        return {"status": status_no_tempo(relogio, aprovacao)}
+    return SimpleNamespace(read=read), leituras
+
+
+def test_limite_e_intervalo_da_releitura_sao_600_e_30_segundos_na_admissao_e_no_modelo():
+    assert (provenance.RUN_SETTLE_SECONDS, provenance.RUN_SETTLE_POLL_SECONDS) == (600, 30)
+    assert stage_wait.RUN_SETTLE_REREADS == 600 // 30 == 20
+
+
+def test_host_gate_mantem_30_e_3_segundos_porque_so_le_o_run_depois_do_boot_do_keeper():
     from test_personal_platform_dispatcher import runtime
     g = runtime()
-    assert (provenance.RUN_SETTLE_SECONDS, provenance.RUN_SETTLE_POLL_SECONDS) == (30, 3)
     assert (g.RUN_SETTLE_SECONDS, g.RUN_SETTLE_POLL_SECONDS) == (30, 3)
-    assert stage_wait.RUN_SETTLE_REREADS == 30 // 3 == 10
+
+
+@pytest.mark.parametrize("aprovacao", [45, 330, 590])
+def test_releitura_do_run_espera_a_aprovacao_do_lote_tardio_ate_600_segundos(aprovacao):
+    relogio = Relogio()
+    api, leituras = leitura_no_tempo(relogio, aprovacao)
+    run = provenance.read_caller_run(api, RUN_PATH, sleep=relogio.sleep, clock=relogio.monotonic)
+    assert run["status"] == "in_progress"
+    assert relogio.dormiu == [POLL] * len(relogio.dormiu) and 0 <= sum(relogio.dormiu) - aprovacao < POLL
+    assert len(leituras) == len(relogio.dormiu) + 1
+
+
+def test_releitura_do_run_desiste_quando_o_lote_tardio_passa_de_600_segundos():
+    relogio = Relogio()
+    api, leituras = leitura_no_tempo(relogio, 610)
+    run = provenance.read_caller_run(api, RUN_PATH, sleep=relogio.sleep, clock=relogio.monotonic)
+    assert run["status"] == "waiting"
+    assert sum(relogio.dormiu) == 600 and len(leituras) == 1 + stage_wait.RUN_SETTLE_REREADS
 
 
 @pytest.mark.parametrize("sequencia", ACEITAS)
@@ -111,7 +149,7 @@ def test_releitura_do_run_devolve_a_leitura_in_progress_depois_de_waiting_ou_que
     api, leituras = leitura_unica(sequencia)
     run = provenance.read_caller_run(api, RUN_PATH, sleep=relogio.sleep, clock=relogio.monotonic)
     assert run["status"] == "in_progress"
-    assert relogio.dormiu == [3] * (len(sequencia) - 1)
+    assert relogio.dormiu == [POLL] * (len(sequencia) - 1)
     assert leituras == [RUN_PATH] * len(sequencia)
 
 
@@ -137,11 +175,14 @@ def test_releitura_do_run_nao_espera_por_outro_status(nome):
 def admissao(monkeypatch):
     from test_cnesdata_application_gate import _application_caller_fixture
 
-    def monta(role, sequencia, final=None):
+    def monta(role, sequencia, final=None, aprovacao=None):
         relogio = Relogio()
         monkeypatch.setattr(provenance, "time", tempo_falso(relogio))
         governance, api, *_ = _application_caller_fixture(monkeypatch, "promotion", role)
-        api = Sequencia(api, [(lambda path: path == RUN_PATH, passos_de(sequencia, final))])
+        passos = passos_de(sequencia, final)
+        if aprovacao is not None:
+            passos = [lambda run: com_status(status_no_tempo(relogio, aprovacao))(run)]
+        api = Sequencia(api, [(lambda path: path == RUN_PATH, passos)])
         return governance, api, relogio
     return monta
 
@@ -152,7 +193,22 @@ def test_admissao_aceita_o_run_que_sai_de_waiting_dentro_do_limite(admissao, rol
     governance, api, relogio = admissao(role, sequencia)
     run = lifecycle_runtime.source_admission(governance, api, role, "b" * 40, 44, 2)
     assert run["status"] == "in_progress" and api.leituras == [len(sequencia)]
-    assert relogio.dormiu == [3] * (len(sequencia) - 1)
+    assert relogio.dormiu == [POLL] * (len(sequencia) - 1)
+
+
+@pytest.mark.parametrize("role", ["application", "plan"])
+def test_admissao_aceita_o_run_waiting_por_45_segundos_enquanto_falta_o_segundo_lote_de_aprovacao(admissao, role):
+    governance, api, relogio = admissao(role, [], aprovacao=45)
+    run = lifecycle_runtime.source_admission(governance, api, role, "b" * 40, 44, 2)
+    assert run["status"] == "in_progress" and sum(relogio.dormiu) == 60
+
+
+@pytest.mark.parametrize("role", ["application", "plan"])
+def test_admissao_recusa_quando_o_segundo_lote_de_aprovacao_passa_de_600_segundos(admissao, role):
+    governance, api, relogio = admissao(role, [], aprovacao=610)
+    with pytest.raises(ValueError, match="^original live manual attempt$"):
+        lifecycle_runtime.source_admission(governance, api, role, "b" * 40, 44, 2)
+    assert sum(relogio.dormiu) == 600 and api.leituras == [1 + stage_wait.RUN_SETTLE_REREADS]
 
 
 @pytest.mark.parametrize("role", ["application", "plan"])
@@ -172,7 +228,7 @@ def test_admissao_confere_a_identidade_na_leitura_final(admissao, campo, valor):
 
 
 class Boot:
-    def __init__(self, monkeypatch, tmp_path, sequencia, final=None):
+    def __init__(self, monkeypatch, tmp_path, sequencia, final=None, aprovacao=None):
         from test_cnesdata_application_gate import _governance_secret
         pin, self.product = "a" * 40, "b" * 40
         path = "VINIClUS/infra-ansible/.github/workflows/reusable-cnesdata-application-gate.yml"
@@ -189,7 +245,7 @@ class Boot:
         for key, value in env.items():
             monkeypatch.setenv(key, value)
         self.relogio, self.leituras, self.baixados = Relogio(), [], {}
-        self.sequencia, self.final = sequencia, final
+        self.sequencia, self.final, self.aprovacao = sequencia, final, aprovacao
         monkeypatch.setattr(time, "sleep", self.relogio.sleep)
         monkeypatch.setattr(time, "monotonic", self.relogio.monotonic)
         monkeypatch.setattr(urllib.request, "urlopen", self.urlopen)
@@ -198,7 +254,10 @@ class Boot:
     def urlopen(self, request, timeout):
         if request.full_url == RUN_URL:
             self.leituras.append(request.full_url)
-            nome = self.sequencia[min(len(self.leituras) - 1, len(self.sequencia) - 1)]
+            if self.aprovacao is None:
+                nome = self.sequencia[min(len(self.leituras) - 1, len(self.sequencia) - 1)]
+            else:
+                nome = status_no_tempo(self.relogio, self.aprovacao)
             corpo = dict(self.run, status=nome)
             if self.final and nome == "in_progress":
                 corpo = self.final(corpo)
@@ -220,8 +279,25 @@ class Boot:
 def test_boot_do_reusable_da_aplicacao_aceita_waiting_seguido_de_in_progress(monkeypatch, tmp_path, sequencia):
     boot = Boot(monkeypatch, tmp_path, sequencia)
     boot.executa()
-    assert len(boot.leituras) == len(sequencia) and boot.relogio.dormiu == [3] * (len(sequencia) - 1)
+    assert len(boot.leituras) == len(sequencia) and boot.relogio.dormiu == [POLL] * (len(sequencia) - 1)
     assert "application_gate.py" in boot.baixados
+
+
+@pytest.mark.parametrize("aprovacao", [45, 330, 590])
+def test_boot_do_reusable_da_aplicacao_espera_o_segundo_lote_de_aprovacao_ate_600_segundos(
+        monkeypatch, tmp_path, aprovacao):
+    boot = Boot(monkeypatch, tmp_path, [], aprovacao=aprovacao)
+    boot.executa()
+    assert boot.relogio.dormiu == [POLL] * len(boot.relogio.dormiu)
+    assert 0 <= sum(boot.relogio.dormiu) - aprovacao < POLL and len(boot.leituras) == len(boot.relogio.dormiu) + 1
+    assert "application_gate.py" in boot.baixados
+
+
+def test_boot_do_reusable_da_aplicacao_recusa_o_segundo_lote_de_aprovacao_depois_de_600_segundos(monkeypatch, tmp_path):
+    boot = Boot(monkeypatch, tmp_path, [], aprovacao=610)
+    with pytest.raises(AssertionError):
+        boot.executa()
+    assert not boot.baixados and sum(boot.relogio.dormiu) == 600
 
 
 @pytest.mark.parametrize("caso", sorted(RECUSADAS))
@@ -229,14 +305,16 @@ def test_boot_do_reusable_da_aplicacao_recusa_run_que_nunca_chega_a_in_progress(
     boot = Boot(monkeypatch, tmp_path, RECUSADAS[caso])
     with pytest.raises(AssertionError):
         boot.executa()
-    assert not boot.baixados and sum(boot.relogio.dormiu) <= 30
+    assert not boot.baixados and sum(boot.relogio.dormiu) <= provenance.RUN_SETTLE_SECONDS
 
 
-def test_boot_do_reusable_da_aplicacao_para_no_limite_de_30_segundos_e_10_releituras(monkeypatch, tmp_path):
+def test_boot_do_reusable_da_aplicacao_usa_o_limite_e_o_intervalo_da_admissao(monkeypatch, tmp_path):
     boot = Boot(monkeypatch, tmp_path, ["waiting"])
     with pytest.raises(AssertionError):
         boot.executa()
-    assert sum(boot.relogio.dormiu) == 30 and len(boot.leituras) == 11
+    assert sum(boot.relogio.dormiu) == provenance.RUN_SETTLE_SECONDS
+    assert boot.relogio.dormiu == [POLL] * stage_wait.RUN_SETTLE_REREADS
+    assert len(boot.leituras) == 1 + stage_wait.RUN_SETTLE_REREADS
 
 
 def test_boot_do_reusable_da_aplicacao_confere_a_identidade_na_leitura_final(monkeypatch, tmp_path):
@@ -396,4 +474,9 @@ def test_o_detector_estatico_pega_a_leitura_unica_antiga(tmp_path):
 def test_o_modelo_de_leituras_conta_as_releituras_do_run_no_instante_da_aprovacao():
     esperado = stage_wait.RUN_SETTLE_REREADS * (sum(stage_wait.G_JOBS.values()) + 2)
     modelo = stage_wait.rest_model(windows={n: lo for n, (lo, _) in lc.STAGES.items()})
-    assert esperado == 170 and modelo["components"]["run_settle"] == esperado
+    assert esperado == 340 and modelo["components"]["run_settle"] == esperado
+
+
+def test_espera_do_lote_tardio_antes_do_marcador_cabe_no_teto_dos_gates_de_infra():
+    longest = stage_wait.PREPARATION_ALLOWANCE_SECONDS + lc.STAGE_SUM_CEILING
+    assert provenance.RUN_SETTLE_SECONDS + longest <= stage_wait.MAX_WAIT_SECONDS
