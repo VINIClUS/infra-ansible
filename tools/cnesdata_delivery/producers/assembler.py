@@ -133,4 +133,6 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    from tools.cnesdata_delivery.producers import assembler
+
+    sys.exit(assembler.main())

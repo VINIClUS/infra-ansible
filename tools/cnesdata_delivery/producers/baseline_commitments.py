@@ -79,4 +79,6 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    from tools.cnesdata_delivery.producers import baseline_commitments
+
+    sys.exit(baseline_commitments.main(sys.argv[1:]))

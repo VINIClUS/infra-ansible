@@ -3698,4 +3698,6 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    main()
+    from tools.cnesdata_delivery import application_gate
+
+    application_gate.main()

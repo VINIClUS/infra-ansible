@@ -182,4 +182,6 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    from tools.cnesdata_delivery.producers import observer
+
+    sys.exit(observer.main())

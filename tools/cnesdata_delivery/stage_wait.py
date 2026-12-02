@@ -423,4 +423,6 @@ def _wait_and_export(api, run, job, stage, windows, began):
 
 
 if __name__ == "__main__":
-    main()
+    from tools.cnesdata_delivery import stage_wait
+
+    stage_wait.main()
