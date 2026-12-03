@@ -93,13 +93,13 @@ def payload_references(api, run, payloads, input_jobs):
     Returns: reference per payload. Raises: ValueError on the id shape or any ambiguity.
     """
     from tools.cnesdata_delivery.application_gate import _same_run_job
-    from tools.cnesdata_delivery.stage_wait import NoReservation, payload_names, payload_publication
+    from tools.cnesdata_delivery.stage_wait import NoReservation, payload_names, payload_publication, settled_read
+    path = f"repos/{c.REPOSITORY}/actions/runs/{run['id']}/artifacts?per_page=100&page=1"
     references = {}
     for name, producer in payload_names(payloads, input_jobs).items():
         job = _same_run_job(api, run, kind="payload", job_name=producer["name"], guard=NoReservation())
         c.require(job is not None and job["status"] == "completed", "completed payload producer")
-        listing = api.read(f"repos/{c.REPOSITORY}/actions/runs/{run['id']}/artifacts?per_page=100&page=1")
-        c.require(listing["total_count"] == len(listing["artifacts"]) <= 100, "complete payload publication inventory")
+        listing = settled_read(lambda: api.read(path), "artifacts", "complete payload publication inventory")
         found = payload_publication(job, listing["artifacts"], producer["step"])
         references[name] = {"job_id": job["id"], "artifact_id": found["id"], "artifact_digest": found["digest"]}
     return references

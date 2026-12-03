@@ -32,8 +32,9 @@ def _consumer_started(api, run, step, guard):
 
 
 def _publication(api, run, plan_step, started, now):
-    listing = api.read(f"repos/{c.REPOSITORY}/actions/runs/{run['id']}/artifacts?per_page=100&page=1")
-    c.require(listing["total_count"] == len(listing["artifacts"]) <= 100, "plan_inputs=publication_inventory")
+    from tools.cnesdata_delivery.stage_wait import settled_read
+    path = f"repos/{c.REPOSITORY}/actions/runs/{run['id']}/artifacts?per_page=100&page=1"
+    listing = settled_read(lambda: api.read(path), "artifacts", "plan_inputs=publication_inventory")
     name = artifact_name(plan_step, run["id"], run["run_attempt"])
     found = [item for item in listing["artifacts"] if item["name"] == name]
     c.require(len(found) == 1, "plan_inputs=publication_unique")
