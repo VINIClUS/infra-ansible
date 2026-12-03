@@ -1620,6 +1620,36 @@ COMPUTED_OUTPUTS = {
     "aws_cloudwatch_event_rule": {"arn"},
     "aws_cloudwatch_metric_alarm": {"arn"},
 }
+# Pinned AWS6.54.0 schema optional+computed attributes plus the computed blocks its native plan leaves unknown
+# at create. Proof sha256 c445fd53bf26e75f37cb54c00a0e1e6891b6f554e62c4ba5a33008632fd6c24e.
+CREATE_DEFAULTS = {
+    "aws_sfn_state_machine": {"name", "name_prefix", "region", "encryption_configuration", "logging_configuration",
+                              "tracing_configuration"},
+    "aws_scheduler_schedule": {"action_after_completion", "group_name", "name", "name_prefix", "region"},
+    "aws_scheduler_schedule_group": {"name", "name_prefix", "region"},
+    "aws_iam_role": {"managed_policy_arns", "name", "name_prefix", "inline_policy"},
+    "aws_iam_role_policy": {"name", "name_prefix"},
+    "aws_cloudwatch_event_rule": {"name", "name_prefix", "region"},
+    "aws_cloudwatch_metric_alarm": {"evaluate_low_sample_count_percentiles", "region"},
+}
+
+
+def _configured(plan, row):
+    module = plan.get("configuration", {}).get("root_module", {})
+    for name in row.get("module_address", "").split(".")[1::2]:
+        module = module.get("module_calls", {}).get(name, {}).get("module", {})
+    rows = [item for item in module.get("resources", []) if item.get("address") == row["type"] + "." + row.get("name", "")]
+    c.require(len(rows) == 1 and type(rows[0].get("expressions")) is dict, "configured create resource")
+    return set(rows[0]["expressions"])
+
+
+def create_unknowns_admitted(plan, row, computed):
+    """Args: plan, create row, computed keys. Returns: whether every other unknown is an unconfigured default."""
+    unknown = {key: value for key, value in row["change"].get("after_unknown", {}).items()
+               if key not in computed and has_unknown(value)}
+    if not all(value is True and key in CREATE_DEFAULTS.get(row["type"], set()) for key, value in unknown.items()):
+        return False
+    return not unknown or not set(unknown) & _configured(plan, row)
 
 
 def scheduler_closure(mode):
@@ -1681,7 +1711,7 @@ def _mode_inventory(plan):
     return rows
 
 
-def _mode_row(row, before, stage):
+def _mode_row(plan, row, before, stage):
     change = row["change"]
     c.require(not row.get("importing") and not change.get("importing"), "mode no import")
     c.require(row["mode"] == "managed", "mode managed inventory")
@@ -1698,6 +1728,9 @@ def _mode_row(row, before, stage):
         c.require(change["actions"] == ["update"] and type(change["before"]) is dict, "mode established update only")
     c.require(type(change["after"]) is dict, "mode exact resource kind")
     computed = COMPUTED_OUTPUTS[kind] | {"id"}
+    if stage == "initial":
+        c.require(create_unknowns_admitted(plan, row, computed | {"tags_all"}), "mode unknown authority")
+        return
     c.require(not has_unknown({key: value for key, value in change.get("after_unknown", {}).items()
                                if key not in computed}), "mode unknown authority")
 
@@ -1714,7 +1747,7 @@ def validate_mode_canary_delta(plan, before, *, stage):
     c.require(set(before) <= set(rows), "mode exact eight-address inventory")
     for address, row in rows.items():
         if address in MODE_ADDRESSES:
-            _mode_row(row, before, stage)
+            _mode_row(plan, row, before, stage)
             continue
         change = row["change"]
         c.require(not row.get("importing") and not change.get("importing"), "mode no import")
@@ -1856,7 +1889,7 @@ def validate_delta(plan, approval):
         if mode == "operational":
             oracle, rows, stage = MODE_ADDRESSES, _mode_inventory(plan), mode_canary_stage(approval["before"])
             for address in sorted(MODE_ADDRESSES):
-                _mode_row(rows[address], approval["before"], stage)
+                _mode_row(plan, rows[address], approval["before"], stage)
         roles = ("observer",) if mode == "observer-bootstrap" else ("normal", "recovery")
         for name in roles:
             for kind in ("aws_iam_role", "aws_iam_role_policy"):
@@ -1916,8 +1949,7 @@ def validate_delta(plan, approval):
         if actions == ["update"]:
             c.require(not has_unknown({k: v for k, v in unknown.items() if k not in computed}), "updated authority cannot be unknown")
         elif actions == ["create"]:
-            c.require(set(k for k, v in unknown.items() if has_unknown(v)) <= computed | {"id", "tags_all"},
-                      "unknown initial authority")
+            c.require(create_unknowns_admitted(plan, row, computed | {"id", "tags_all"}), "unknown initial authority")
     return changes
 
 
