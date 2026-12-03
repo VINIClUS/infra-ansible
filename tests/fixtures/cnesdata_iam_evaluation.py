@@ -63,3 +63,7 @@ def allowed(policy, action, resource, context=None):
 def effective(identity, managed, inline, action, resource, context=None):
     decisions = [decision(policy, action, resource, context) for policy in (identity, managed, inline)]
     return "Deny" not in decisions and decisions[0] == "Allow" and "Allow" in decisions[1:]
+
+
+def union(*policies):
+    return {"Version": "2012-10-17", "Statement": [statement for policy in policies for statement in policy["Statement"]]}

@@ -6,7 +6,7 @@ import re
 import pytest
 
 from fixtures.cnesdata_iam_evaluation import allowed, decision
-from test_cnesdata_delivery_oidc import application_values, native, render, variables
+from test_cnesdata_delivery_oidc import application_values, native, product_scope, render, rendered_policies, variables
 from tools.cnesdata_delivery.contract import REPOSITORY as CNESDATA
 from tools.cnesdata_delivery.coordination_lease import KEY as LEASE_KEY
 from tools.cnesdata_delivery.lifecycle_runtime import namespace
@@ -302,10 +302,10 @@ def test_observador_sem_activation_nem_application_nao_ganha_ops_nem_activation(
 
 def test_leituras_do_observador_repetem_as_ja_aprovadas_para_os_gates(native):
     values = observer_values()
-    values["github_delivery"]["read_resource_arns"] = [CLUSTER]
+    values["github_delivery"]["read_resource_arns"] = [CLUSTER, *product_scope()[0]]
     resources, _ = render(native, values, "observer-subset")
     observer = json.loads(resources[OBSERVER_POLICY]["policy"])
-    plan = json.loads(resources['aws_iam_role_policy.delivery["plan"]']["policy"])
+    plan, _ = rendered_policies(resources, "plan")
     approved = {a for s in plan["Statement"] if s["Effect"] == "Allow" for a in s["Action"]}
     observed = {a for s in observer["Statement"] if s["Effect"] == "Allow" for a in s["Action"]}
     assert REPEATED | N11 <= approved

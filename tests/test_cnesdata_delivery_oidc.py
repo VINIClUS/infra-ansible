@@ -877,8 +877,18 @@ def documents(resources):
             if address.startswith(("aws_iam_role_policy.", "aws_iam_policy."))}
 
 
+def attached_documents(resources, role):
+    name = resources[f'aws_iam_role.delivery["{role}"]']["name"]
+    policies = {f"arn:aws:iam::111122223333:policy/{value['name']}": json.loads(value["policy"])
+                for address, value in resources.items() if address.startswith("aws_iam_policy.")}
+    return [policies[value["policy_arn"]] for address, value in sorted(resources.items())
+            if address.startswith("aws_iam_role_policy_attachment.") and value["role"] == name]
+
+
 def rendered_policies(resources, role):
-    return (json.loads(resources[f'aws_iam_role_policy.delivery["{role}"]']["policy"]),
+    from fixtures.cnesdata_iam_evaluation import union
+    inline = json.loads(resources[f'aws_iam_role_policy.delivery["{role}"]']["policy"])
+    return (union(inline, *attached_documents(resources, role)),
             json.loads(resources[f'aws_iam_policy.delivery_session["{role}"]']["policy"]))
 
 
@@ -1096,9 +1106,36 @@ GLOBAL_ONLY_READS = (("ecs:DescribeTaskDefinition", "*"), ("cognito-idp:Describe
     ("cloudwatch:ListTagsForResource", "arn:aws:cloudwatch:us-east-2:111122223333:alarm:cnesdata-prod-operator"))
 PROD_STATE_BUCKET = "arn:aws:s3:::" + "s" * 48
 PROD_EVIDENCE_BUCKET = "arn:aws:s3:::" + "e" * 45
+READ_POLICIES = {group: f'aws_iam_policy.delivery_product_read["{group}"]' for group in ("a", "b")}
+READ_POLICY_HEADROOM = 2048
 IAM_QUOTAS = {'aws_iam_role_policy.delivery["plan"]': 10240, 'aws_iam_role_policy.delivery["deploy"]': 10240,
               'aws_iam_policy.delivery_session["plan"]': 6144, 'aws_iam_policy.delivery_session["deploy"]': 6144,
-              'aws_iam_policy.delivery_session["audit"]': 6144}
+              'aws_iam_policy.delivery_session["audit"]': 6144, READ_POLICIES["a"]: 6144, READ_POLICIES["b"]: 6144}
+LIFECYCLE_ROLES = tuple(f"arn:aws:iam::111122223333:role/cnesdata-prod-{name}" for name in (
+    "static-observer", "static-normal", "static-recovery", "mode-seed", "mode-dispatch", "mode-audit-launch", "mode-observe"))
+LIFECYCLE_MACHINE = "arn:aws:states:us-east-2:111122223333:stateMachine:cnesdata-prod"
+LIFECYCLE_GROUPS = tuple(f"arn:aws:scheduler:us-east-2:111122223333:schedule-group/cnesdata-prod-{mode}"
+                         for mode in ("recovery", "audit"))
+LIFECYCLE_SCHEDULES = tuple(f"arn:aws:scheduler:us-east-2:111122223333:schedule/cnesdata-prod-{mode}/cnesdata-prod-{mode}"
+                            for mode in ("recovery", "audit"))
+LIFECYCLE_RULES = tuple(f"arn:aws:events:us-east-2:111122223333:rule/cnesdata-prod-scheduler-{name}"
+                        for name in ("recovery-failed", "audit-failed", "audit-succeeded"))
+LIFECYCLE_ALARMS = tuple(f"arn:aws:cloudwatch:us-east-2:111122223333:alarm:cnesdata-prod-scheduler-{name}" for name in (
+    "recovery-repeated-failure", "recovery-lost-invocation", "audit-repeated-failure", "audit-lost-invocation",
+    "audit-outbox-backlog"))
+LIFECYCLE_POLICY_ROLES = tuple(f"arn:aws:iam::111122223333:role/cnesdata-prod-{name}"
+                               for name in ("scheduler-recovery", "scheduler-audit", "api-roles-anywhere"))
+LIFECYCLE_READS = (*LIFECYCLE_ROLES, LIFECYCLE_MACHINE, *LIFECYCLE_GROUPS, *LIFECYCLE_SCHEDULES, *LIFECYCLE_RULES)
+LIFECYCLE_WRITES = (
+    (["iam:CreateRole", "iam:TagRole", "iam:PutRolePolicy", "iam:UpdateAssumeRolePolicy"], LIFECYCLE_ROLES),
+    (["iam:PutRolePolicy"], LIFECYCLE_POLICY_ROLES),
+    (["states:CreateStateMachine", "states:TagResource", "states:UpdateStateMachine"], (LIFECYCLE_MACHINE,)),
+    (["scheduler:CreateScheduleGroup", "scheduler:TagResource"], LIFECYCLE_GROUPS),
+    (["scheduler:CreateSchedule", "scheduler:UpdateSchedule"], LIFECYCLE_SCHEDULES),
+    (["events:PutRule", "events:TagResource"], LIFECYCLE_RULES),
+    (["cloudwatch:PutMetricAlarm", "cloudwatch:TagResource"], LIFECYCLE_ALARMS))
+LIFECYCLE_PASS_ROLES = (("scheduler-recovery", "scheduler.amazonaws.com"), ("scheduler-audit", "scheduler.amazonaws.com"),
+                        ("step-functions", "states.amazonaws.com"))
 
 
 def product_arn(service, region, kind, name, width):
@@ -1107,15 +1144,20 @@ def product_arn(service, region, kind, name, width):
 
 
 def product_scope():
-    """Synthetic W2b product scope, lengths at or above the real one: 43 read ARNs, 3 revisions, 4 pass roles."""
+    """W2b scope plus the lifecycle creates, lengths at or above the real one: 58 read ARNs, 3 revisions, 7 pass roles."""
     reads = [product_arn(service, region, kind, f"{index}-", 71)
              for service, region, kind, count in PRODUCT_READ_SHAPE for index in range(count)]
     reads += [f"arn:aws:s3:::cnesdata-prod-{index}-".ljust(length, "x") for index, length in enumerate(S3_READ_LENGTHS)]
+    reads += LIFECYCLE_READS
     revisions = [product_arn("ecs", "us-east-2", "task-definition/", f"r{index}-", 85) for index in range(3)]
     roles = [product_arn("iam", "", "role/", f"p{index}-", 64) for index in range(4)]
     permissions = [{"actions": ["ecs:RegisterTaskDefinition", "ecs:TagResource"], "resources": revisions},
                    {"actions": ["iam:PutRolePolicy"], "resources": roles[:2]}]
-    return reads, permissions, [{"arn": arn, "service": "ecs-tasks.amazonaws.com"} for arn in roles]
+    permissions += [{"actions": actions, "resources": list(resources)} for actions, resources in LIFECYCLE_WRITES]
+    passes = [{"arn": arn, "service": "ecs-tasks.amazonaws.com"} for arn in roles]
+    passes += [{"arn": f"arn:aws:iam::111122223333:role/cnesdata-prod-{name}", "service": service}
+               for name, service in LIFECYCLE_PASS_ROLES]
+    return reads, permissions, passes
 
 
 def prod_values(key_length):
@@ -1142,7 +1184,8 @@ def prod_documents(native, key_length):
 
 
 def quota_margins(resources):
-    return {address: limit - len("".join(resources[address]["policy"].split())) for address, limit in IAM_QUOTAS.items()}
+    return {address: limit - len("".join(resources[address]["policy"].split())) if address in resources else None
+            for address, limit in IAM_QUOTAS.items()}
 
 
 def test_native_reads_without_iam_resource_type_are_global_reads(native):
@@ -1173,7 +1216,84 @@ def test_native_session_object_lock_statement_holds_only_s3_bucket_arns(native, 
 def test_native_documents_keep_a_positive_quota_margin_at_prod_names_with_keys_at_the_limit(native):
     from tools.cnesdata_delivery.session_policy import ACTIVATION_KEY_LIMIT
     margins = quota_margins(prod_documents(native, ACTIVATION_KEY_LIMIT))
-    assert {address: margin for address, margin in margins.items() if margin <= 0} == {}
+    assert {address: margin for address, margin in margins.items() if margin is None or margin <= 0} == {}
+
+
+def root_list(name):
+    import re
+    from fixtures.cnesdata_delivery_oidc_native import ROOT
+    text = "".join(path.read_text() for path in sorted(ROOT.glob("*.tf")))
+    return re.findall(r'"([a-z0-9-]+:[A-Za-z]+)"', re.search(rf"\n  {name}\s*=\s*\[(.*?)\]", text, re.S).group(1))
+
+
+def previous_read_actions():
+    """The former inline read statement: product reads minus global reads, plus bucket reads, on every listed ARN."""
+    global_reads = root_list("delivery_global_reads")
+    return [a for a in root_list("delivery_product_reads") if a not in global_reads] + root_list("delivery_bucket_reads")
+
+
+def test_native_leituras_de_produto_ficam_em_duas_politicas_gerenciadas_anexadas_so_a_plan_e_deploy(native):
+    resources = prod_documents(native, 128)
+    names = {address: value["name"] for address, value in resources.items()
+             if address.startswith("aws_iam_policy.delivery_product_read")}
+    assert names == {READ_POLICIES[group]: f"cnesdata-prod-product-read-{group}" for group in "ab"}
+    attachments = sorted((value["role"], value["policy_arn"]) for address, value in resources.items() if "attachment" in address)
+    assert attachments == sorted((f"cnesdata-prod-{role}", f"arn:aws:iam::111122223333:policy/cnesdata-prod-product-read-{group}")
+                                 for role in ("plan", "deploy") for group in "ab")
+
+
+def test_native_cada_politica_de_leitura_cabe_em_6144_com_folga(native):
+    margins = quota_margins(prod_documents(native, 128))
+    assert {address: margins[address] for address in READ_POLICIES.values()
+            if margins[address] is None or margins[address] < READ_POLICY_HEADROOM} == {}
+
+
+def test_native_identidade_concede_as_leituras_anteriores_so_no_proprio_servico_de_cada_arn(native):
+    from fixtures.cnesdata_iam_evaluation import decision
+    resources, reads = prod_documents(native, 128), prod_values(128)["github_delivery"]["read_resource_arns"]
+    previous = previous_read_actions()
+    same_service = {(action, arn) for action in previous for arn in reads if action.split(":")[0] == arn.split(":")[2]}
+    for role in ("plan", "deploy"):
+        identity, _ = rendered_policies(resources, role)
+        assert {(action, arn) for action in previous for arn in reads if decision(identity, action, arn) == "Allow"} == same_service
+        for statement in [s for document in attached_documents(resources, role) for s in document["Statement"]]:
+            services = {a.split(":")[0] for a in statement["Action"]} | {arn.split(":")[2] for arn in statement["Resource"]}
+            assert statement["Effect"] == "Allow" and set(statement) == {"Effect", "Action", "Resource"} and len(services) == 1
+            assert set(statement["Action"]) <= set(previous) and set(statement["Resource"]) <= set(reads)
+        inline = json.loads(resources[f'aws_iam_role_policy.delivery["{role}"]']["policy"])
+        assert [arn for arn in LIFECYCLE_ROLES if decision(inline, "iam:GetRole", arn) == "Allow"] == [], role
+
+
+def test_native_sessao_de_ciclo_de_vida_le_os_recursos_novos_pela_identidade_anexada(native):
+    from fixtures.cnesdata_iam_evaluation import effective
+    from tools.cnesdata_delivery.session_policy import lifecycle_request
+    values, resources = prod_values(128), prod_documents(native, 128)
+    settings = values["github_delivery"]
+    governance = {"account_id": values["account_id"], "state_bucket": PROD_STATE_BUCKET.split(":::")[1],
+                  "evidence_bucket": PROD_EVIDENCE_BUCKET.split(":::")[1], "evidence_prefix": settings["evidence_prefix"],
+                  "evidence_kms_key_arn": settings["evidence_kms_arn"],
+                  "roles": {role: f"arn:aws:iam::111122223333:role/cnesdata-prod-{role}" for role in ("plan", "deploy")}}
+    reads = {"iam:GetRole": LIFECYCLE_ROLES[0], "states:DescribeStateMachine": LIFECYCLE_MACHINE,
+             "scheduler:GetScheduleGroup": LIFECYCLE_GROUPS[0], "scheduler:GetSchedule": LIFECYCLE_SCHEDULES[1],
+             "events:DescribeRule": LIFECYCLE_RULES[2]}
+    for role in ("plan", "deploy"):
+        identity, managed = rendered_policies(resources, role)
+        inline = json.loads(resources[f'aws_iam_role_policy.delivery["{role}"]']["policy"])
+        session = json.loads(lifecycle_request(governance, "a" * 40, 123, 1, role, "phase-c-audit", direction="advance")["Policy"])
+        for action, resource in reads.items():
+            assert effective(identity, managed, session, action, resource), (role, action)
+            assert not effective(inline, managed, session, action, resource), (role, action)
+        assert effective(identity, managed, session, "iam:CreateRole", LIFECYCLE_ROLES[0]) is (role == "deploy")
+
+
+def test_native_politicas_de_leitura_ficam_fora_dos_pins_de_sessao(native):
+    from tools.cnesdata_delivery import session_policy as sp
+    resources = prod_documents(native, 128)
+    gov = {"account_id": "111122223333", "roles": {role: f"arn:aws:iam::111122223333:role/cnesdata-prod-{role}"
+                                                   for role in ("plan", "deploy", "audit", "application")}}
+    pinned = {sp.managed_arn(gov, role) for role in ("plan", "deploy", "audit", "application", sp.OPS_ROLE, sp.ACTIVATION_ROLE)}
+    attached = {value["policy_arn"] for address, value in resources.items() if address.startswith("aws_iam_role_policy_attachment.")}
+    assert len(attached) == 2 and not attached & pinned
 
 
 @pytest.mark.parametrize("mutation", [None, "table-output", "two-tables", "prefix-exact", "prefix-two-wildcards", "coordination"])

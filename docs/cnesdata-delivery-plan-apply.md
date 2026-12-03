@@ -291,8 +291,30 @@ Policies discriminam state/lock/lease/evidence/CMK/PassRole. Product writes são
 finitas e ARNs revisados sem wildcard; unscopable creates ficam omitidos. CloudFront
 CreateCachePolicy/CreateOriginAccessControl/CreateResponseHeadersPolicy não suportam
 escopo por instância/condition produto: nenhuma exceção global está concedida aqui.
-Isso, capacidades de criação, boundary/SCP efetivos, bucket/CMK grants e provas reais
-continuam gates operacionais antes de Produção, sem interpretar ARN como permissão.
+Isso, capacidades de criação fora da decisão abaixo, boundary/SCP efetivos (salvo a
+dispensa abaixo), bucket/CMK grants e provas reais continuam gates operacionais antes de
+Produção, sem interpretar ARN como permissão.
+
+Leituras de produto: o statement de `read_resource_arns` saiu da inline
+`cnesdata-exact-delivery` para duas policies gerenciadas, `<prefixo>-product-read-a`
+(iam, states, scheduler, events, ecs) e `<prefixo>-product-read-b` (demais serviços), cada
+uma anexada só às roles plan e deploy (`product-read.tf`; prefixo = nome da role plan sem
+`-plan`). Cada ARN recebe só as leituras do próprio serviço, o mesmo conjunto efetivo de
+antes, porque IAM nunca avalia ação de um serviço contra recurso de outro. Writes, PassRole,
+statements fixos e a leitura de ativação continuam inline. Uma policy só existe quando seu
+grupo tem statements: `read_resource_arns` vazio não cria policy nem attachment. As duas
+ficam fora de `session_policy_pins`, e as session policies de plan, deploy e audit negam
+`iam:Attach*Policy` e `iam:CreatePolicyVersion`. Motivo: com os creates do ciclo de vida, o
+agregado inline de 10240 estourava em plan e deploy; cada policy gerenciada tem teto 6144.
+
+Decisão do owner (2026-12-03): a role deploy recebe autoridade de criação do ciclo de vida
+em ARNs exatos, pelo valor protegido `github_delivery`. As roles de produto que ela cria ou
+reescreve no ciclo de vida ficam sem permissions boundary por enquanto: static-observer,
+static-normal, static-recovery, mode-seed, mode-dispatch, mode-audit-launch e mode-observe,
+mais as role policies de scheduler-recovery, scheduler-audit e da role de API do Roles
+Anywhere. Para elas o gate de boundary/SCP acima fica dispensado; follow-up em
+[VINIClUS/infra-ansible#156](https://github.com/VINIClUS/infra-ansible/issues/156). As
+roles plan e deploy não mudam nesse aspecto.
 
 CI existente pipeline.yml:46 chama native_bootstrap e:55 pytest. Somente o bootstrap
 ganhou actionlint1.7.7, archive SHA256
