@@ -8,7 +8,23 @@ import pytest
 from tools.cnesdata_delivery import contract as c
 from tools.cnesdata_delivery import lifecycle_contract as lc
 
-FIXTURE = Path(__file__).parent / "fixtures/cnesdata_delivery_observer_bootstrap_plan.json"
+FIXTURES = Path(__file__).parent / "fixtures"
+FIXTURE = FIXTURES / "cnesdata_delivery_observer_bootstrap_plan.json"
+SOURCES = FIXTURES / "cnesdata_delivery_sources"
+STATIC = "infra/opentofu/modules/runtime-iam/static-promotion.tf"
+MODE = "infra/opentofu/modules/runtime-iam/mode-canary.tf"
+DYNAMIC = """  dynamic "inline_policy" {
+    for_each = [aws_iam_role.mode_seed[0].unique_id]
+    content {
+      name   = "extra"
+      policy = jsonencode({ Version = "2012-10-17", Statement = [] })
+    }
+  }
+"""
+BLOCKS = {"dynamic": DYNAMIC, "static": "  inline_policy {}\n"}
+OPERATIONAL = sorted(lc.MODE_ADDRESSES | {f"module.runtime_iam.{kind}.static_{name}[0]"
+                                          for kind in ("aws_iam_role", "aws_iam_role_policy")
+                                          for name in ("normal", "recovery")})
 ROLE = "module.runtime_iam.aws_iam_role.static_observer[0]"
 POLICY = "module.runtime_iam.aws_iam_role_policy.static_observer[0]"
 NATIVE = {
@@ -37,6 +53,18 @@ def _plan():
     return json.loads(FIXTURE.read_text())
 
 
+def _sources(role=None, block=None):
+    sources = {str(path.relative_to(SOURCES)): path.read_bytes() for path in sorted(SOURCES.rglob("*.tf"))}
+    sources[STATIC] = (FIXTURES / "cnesdata_delivery_s18_static_promotion.tf").read_bytes()
+    sources[MODE] = (FIXTURES / "cnesdata_delivery_s18_mode_canary.tf").read_bytes()
+    if role:
+        path = MODE if role.startswith("mode_") else STATIC
+        head = f'resource "aws_iam_role" "{role}" {{\n'.encode()
+        assert sources[path].count(head) == 1
+        sources[path] = sources[path].replace(head, head + BLOCKS[block].encode())
+    return sources
+
+
 def _delta(plan, purpose, mode, before=None):
     changes = [row for row in plan["resource_changes"] if row["mode"] == "managed"
                and row["change"]["actions"] not in (["no-op"], ["read"])]
@@ -63,7 +91,8 @@ def _native_plan(addresses):
         rows.append({"address": address, "module_address": "module." + module, "mode": "managed", "type": kind,
                      "name": name, "change": {"actions": ["create"], "before": None, "after": {},
                                               "after_unknown": {key: True for key in sorted(unknown)}}})
-        resources = calls.setdefault(module, {"source": "../../modules/" + module, "module": {"resources": []}})
+        resources = calls.setdefault(module, {"source": "../../modules/" + module.replace("_", "-"),
+                                              "module": {"resources": []}})
         local = kind + "." + name
         if all(item["address"] != local for item in resources["module"]["resources"]):
             resources["module"]["resources"].append({"address": local, "mode": "managed", "type": kind, "name": name,
@@ -73,8 +102,47 @@ def _native_plan(addresses):
 
 def test_observer_bootstrap_aceita_desconhecidos_de_criacao_do_plano_real():
     plan = _plan()
-    changes = lc.validate_delta(plan, _delta(plan, "application-prepare", "observer-bootstrap"))
+    changes = lc.validate_delta(plan, _delta(plan, "application-prepare", "observer-bootstrap"), sources=_sources())
     assert {row["address"] for row in changes} == {ROLE, POLICY}
+
+
+def test_bloco_computado_desconhecido_sem_prova_da_fonte_e_recusado():
+    plan = _plan()
+    with pytest.raises(ValueError, match="unknown initial authority"):
+        lc.validate_delta(plan, _delta(plan, "application-prepare", "observer-bootstrap"))
+
+
+@pytest.mark.parametrize("block", sorted(BLOCKS))
+def test_criacao_do_observer_recusa_inline_policy_declarado_na_fonte(block):
+    plan = _plan()
+    with pytest.raises(ValueError, match="unknown initial authority"):
+        lc.validate_delta(plan, _delta(plan, "application-prepare", "observer-bootstrap"),
+                          sources=_sources("static_observer", block))
+
+
+@pytest.mark.parametrize("block", sorted(BLOCKS))
+def test_criacao_inicial_de_modo_recusa_inline_policy_declarado_na_fonte(block):
+    plan = _native_plan(sorted(lc.MODE_ADDRESSES))
+    with pytest.raises(ValueError, match="mode unknown authority"):
+        lc.validate_delta(plan, _delta(plan, "application-prepare", "mode-canary"),
+                          sources=_sources("mode_observe", block))
+    with pytest.raises(ValueError, match="mode unknown authority"):
+        lc.validate_mode_canary_delta(plan, {}, stage="initial", sources=_sources("mode_observe", block))
+
+
+@pytest.mark.parametrize("role,error", [("mode_observe", "mode unknown authority"),
+                                        ("static_normal", "unknown initial authority")])
+@pytest.mark.parametrize("block", sorted(BLOCKS))
+def test_operational_recusa_inline_policy_declarado_na_fonte(role, error, block):
+    plan = _native_plan(OPERATIONAL)
+    with pytest.raises(ValueError, match=error):
+        lc.validate_delta(plan, _delta(plan, "application-prepare", "operational"), sources=_sources(role, block))
+
+
+def test_operational_inicial_aceita_desconhecidos_nativos_com_a_fonte_s18():
+    plan = _native_plan(OPERATIONAL)
+    changes = lc.validate_delta(plan, _delta(plan, "application-prepare", "operational"), sources=_sources())
+    assert {row["address"] for row in changes} == set(OPERATIONAL)
 
 
 @pytest.mark.parametrize("address,key", [(ROLE, "assume_role_policy"), (POLICY, "policy"), (ROLE, "name"), (POLICY, "name")])
@@ -99,7 +167,7 @@ def test_criacao_recusa_padrao_computado_fora_do_contrato(mutation):
     if mutation == "unpinned-type":
         role["change"]["after_unknown"]["permissions_boundary"] = True
     with pytest.raises(ValueError, match="unknown initial authority|configured create resource"):
-        lc.validate_delta(plan, _delta(plan, "application-prepare", "observer-bootstrap"))
+        lc.validate_delta(plan, _delta(plan, "application-prepare", "observer-bootstrap"), sources=_sources())
 
 
 def test_atualizacao_recusa_desconhecido_opcional_computado():
@@ -119,15 +187,16 @@ def test_atualizacao_recusa_desconhecido_opcional_computado():
 ])
 def test_criacao_inicial_de_b_e_c_aceita_desconhecidos_nativos(purpose, addresses):
     plan = _native_plan(sorted(addresses))
-    assert {row["address"] for row in lc.validate_delta(plan, _delta(plan, purpose, "initial"))} == addresses
+    assert {row["address"] for row in lc.validate_delta(plan, _delta(plan, purpose, "initial"),
+                                                        sources=_sources())} == addresses
 
 
 def test_criacao_inicial_de_modo_aceita_desconhecidos_nativos():
     plan = _native_plan(sorted(lc.MODE_ADDRESSES))
-    assert lc.validate_mode_canary_delta(plan, {}, stage="initial") == set(lc.MODE_ADDRESSES)
+    assert lc.validate_mode_canary_delta(plan, {}, stage="initial", sources=_sources()) == set(lc.MODE_ADDRESSES)
     plan["resource_changes"][0]["change"]["after_unknown"]["assume_role_policy"] = True
     with pytest.raises(ValueError, match="mode unknown authority"):
-        lc.validate_mode_canary_delta(plan, {}, stage="initial")
+        lc.validate_mode_canary_delta(plan, {}, stage="initial", sources=_sources())
 
 
 def test_modo_estabelecido_recusa_desconhecido_opcional_computado():
