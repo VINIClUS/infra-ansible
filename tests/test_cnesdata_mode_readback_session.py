@@ -154,15 +154,15 @@ def test_sessao_de_leitura_de_outro_modo_na_janela_unit_recusa(monkeypatch, mode
 
 def test_sessao_de_leitura_com_lease_perdido_nao_chega_ao_sts(monkeypatch):
     args, world, _, calls, _ = _case(monkeypatch)
-    real = world.keeper.lease.check
+    real = world.keeper.lease.alive
     seen = []
 
-    def check():
+    def alive():
         seen.append(1)
         if len(seen) > 1:
             raise ValueError("keeper lease lost")
         return real()
-    monkeypatch.setattr(world.keeper.lease, "check", check)
+    monkeypatch.setattr(world.keeper.lease, "alive", alive)
     with pytest.raises(ValueError, match="^keeper lease lost$"):
         _mb().assume_readback_session(**args)
     assert calls == [] and args["operation_session"].calls == []

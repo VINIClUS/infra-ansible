@@ -1831,7 +1831,7 @@ class ModeReadback:
         return c.loads(response, canonical=True), c.sha(receipt)
 
     def _checkpoint(self):
-        held = self.keeper.lease.check()["lifecycle"]["checkpoint_sha256"]
+        held = self.keeper.lease.alive()["lifecycle"]["checkpoint_sha256"]
         c.require(held == self._request["checkpoint_sha256"], "mode readback original checkpoint")
 
     def _call(self, sequence, call):

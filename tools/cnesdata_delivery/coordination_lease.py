@@ -2,6 +2,7 @@
 
 TTL is never takeover. A failed/ambiguous lease is retained for reviewed recovery.
 """
+import copy
 import os
 import secrets
 import signal
@@ -11,6 +12,8 @@ import time
 from tools.cnesdata_delivery.contract import canonical, digest, require, sha, utc
 
 KEY = "shared/cnesdata-delivery/prod/coordination/cnesdata-prod.lease.json"
+# Owner decision 2026-12-03: every lease GET is a KMS Decrypt; liveness-only reads reuse a fresh one this long.
+LIVENESS_READ_SECONDS = 15
 
 
 def mapped_deadline(expiry, sent, received, server_date, local_utc):
@@ -32,6 +35,10 @@ class Lease:
         self.acquire_event = None
         self.release_event = None
         self.acquired_at = None
+        self.observed = None
+
+    def _seen(self, read_at, value, etag):
+        self.observed = read_at, etag, copy.deepcopy(value)
 
     def _event(self, previous, current, expires):
         return {"requested_at": getattr(self.store, "cas_requested_at", utc(self.clock())),
@@ -54,8 +61,10 @@ class Lease:
         if self.binding.get("lifecycle_version") == 1:
             data["acquired_at"] = utc(now)
         self.etag = self.store.put(data, etag)
+        read_at = self.monotonic()
         observed, observed_etag = self.store.get()
         require(observed == data and observed_etag == self.etag, "acquire readback")
+        self._seen(read_at, observed, observed_etag)
         self.deadline = self.store.deadline(data["expires_at"]) if hasattr(self.store, "deadline") else self.monotonic() + max(0, data["expires_at"] - self.clock() - 31)
         self.acquired_at = utc(now)
         self.acquire_event = self._event(etag, self.etag, data["expires_at"])
@@ -70,8 +79,10 @@ class Lease:
             value["lifecycle"] = lifecycle
             previous = self.etag
             self.etag = self.store.put(value, previous)
+            read_at = self.monotonic()
             observed, etag = self.store.get()
             require(observed == value and etag == self.etag, "checkpoint readback")
+            self._seen(read_at, observed, etag)
             self.checkpoints.append(self._event(previous, self.etag, value["expires_at"]) | {
                 "sequence": lifecycle["sequence"], "lifecycle_sha256": sha(canonical(lifecycle))})
         except Exception:
@@ -80,11 +91,24 @@ class Lease:
 
     def check(self):
         require(not self.failed and self.etag is not None and self.monotonic() + 157 < self.deadline, "lease safety margin plus IO/termination budget")
+        read_at = self.monotonic()
         value, etag = self.store.get()
+        self._held(value, etag)
+        self._seen(read_at, value, etag)
+        return value
+
+    def alive(self):
+        """Liveness only: reuses the last fresh read for LIVENESS_READ_SECONDS; never act on the value."""
+        require(not self.failed and self.etag is not None and self.monotonic() + 157 < self.deadline, "lease safety margin plus IO/termination budget")
+        if self.observed is None or self.observed[1] != self.etag or not 0 <= self.monotonic() - self.observed[0] < LIVENESS_READ_SECONDS:
+            return self.check()
+        self._held(self.observed[2], self.observed[1])
+        return copy.deepcopy(self.observed[2])
+
+    def _held(self, value, etag):
         require(value is not None and value.get("owner") == self.token and etag == self.etag
                 and value.get("status") == "held" and value.get("expires_at", 0) > self.clock() + 120
                 and all(value.get(k) == v for k, v in self.binding.items()), "foreign/expired lease")
-        return value
 
     def renew(self):
         try:
@@ -92,8 +116,10 @@ class Lease:
             previous = self.etag
             value["expires_at"] = int(self.clock() + 300)
             self.etag = self.store.put(value, previous)
+            read_at = self.monotonic()
             observed, observed_etag = self.store.get()
             require(observed == value and observed_etag == self.etag, "renew readback")
+            self._seen(read_at, observed, observed_etag)
             self.deadline = self.store.deadline(value["expires_at"]) if hasattr(self.store, "deadline") else self.monotonic() + max(0, value["expires_at"] - self.clock() - 31)
             self.renewals.append(self._event(previous, self.etag, value["expires_at"]))
         except Exception:
@@ -105,8 +131,10 @@ class Lease:
         previous = self.etag
         value |= {"status": "released", "checkpoint_sha256": digest(checkpoint)}
         self.etag = self.store.put(value, previous)
+        read_at = self.monotonic()
         observed, etag = self.store.get()
         require(observed == value and etag == self.etag, "release readback")
+        self._seen(read_at, observed, etag)
         self.release_event = self._event(previous, self.etag, value["expires_at"])
         return self.release_event
 
@@ -144,7 +172,7 @@ class Watchdog:
         if now - self.last_renewal >= 39:
             self.lease.renew()
             self.last_renewal = self.monotonic()
-        self.lease.check()
+        self.lease.alive()
 
     def admit(self):
         self.check()

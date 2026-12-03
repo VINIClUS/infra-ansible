@@ -233,7 +233,7 @@ def test_checkpoint_trocado_entre_reserva_e_recibo_recusa(monkeypatch):
         record = original()
         stale = json.loads(json.dumps(record))
         stale["lifecycle"]["checkpoint_sha256"] = "f" * 64
-        monkeypatch.setattr(world.keeper.lease, "check", lambda: stale)
+        monkeypatch.setattr(world.keeper.lease, "alive", lambda: stale)
     session = _mb()._ModeSession(_Client("unit", during=moved), "c" * 64, {"resources": RESOURCES},
                                  world.clock.value + 600, c.sha(c.canonical(request)), None, code="uo", alias="mode_observe")
     readback = _mb().ModeReadback(_Store(), GOVERNANCE, session, guard=ag.KeeperGuard(world.keeper), mode="unit",
@@ -357,7 +357,7 @@ def test_checkpoint_trocado_antes_da_leitura_recusa_sem_io(monkeypatch):
     readback, world, store, native, _ = _readback(monkeypatch)
     stale = json.loads(json.dumps(world.keeper.lease.check()))
     stale["lifecycle"]["checkpoint_sha256"] = "f" * 64
-    monkeypatch.setattr(world.keeper.lease, "check", lambda: stale)
+    monkeypatch.setattr(world.keeper.lease, "alive", lambda: stale)
     with pytest.raises(ValueError, match="^mode readback original checkpoint$"):
         readback.read()
     assert native.calls == [] and store.objects == {}
