@@ -16,6 +16,8 @@ PREPARATION_ALLOWANCE_SECONDS = 1800
 STAGES_WITH_EXTERNAL_FIRST_JOB = ("application-prepare", "phase-b", "phase-c-recovery", "phase-c-audit")
 WINDOW_ORDER = ("phase-b", "api", "static", "unit", "phase-c-recovery", "phase-c-audit", "final")
 INDEX_FIELDS = "version owner_sha256 generation run_attempt stage sequence checkpoint_sha256 admitted_at deadline"
+SETTLE_READS = 5
+SETTLE_PAUSE_SECONDS = 2
 
 
 class NoReservation:
@@ -51,10 +53,32 @@ def require_rate_limit(api):
               f"github=rate_limit value={rate['limit'] if rate else 'na'}")
 
 
+def _pause(seconds):
+    time.sleep(seconds)
+
+
+def settled(listing, key, message):
+    """In-flight run listing page: False while total_count disagrees with it; over one page is refused."""
+    count = listing["total_count"]
+    c.require(type(count) is int and count <= 100 and len(listing[key]) <= 100, message)
+    return count == len(listing[key])
+
+
+def settled_read(read, key, message):
+    """One-shot in-flight run listing: re-read until settled, SETTLE_READS reads at most, then refused."""
+    for attempt in range(SETTLE_READS):
+        if attempt:
+            _pause(SETTLE_PAUSE_SECONDS)
+        listing = read()
+        if settled(listing, key, message):
+            return listing
+    raise ValueError(message)
+
+
 def own_job(api, run, runner_name):
     """The unique in-progress job of this run attempt that runs on this runner."""
-    jobs = api.read(f"{_root()}/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100&page=1")
-    c.require(jobs["total_count"] == len(jobs["jobs"]) <= 100, "complete own job inventory")
+    path = f"{_root()}/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100&page=1"
+    jobs = settled_read(lambda: api.read(path), "jobs", "complete own job inventory")
     found = [job for job in jobs["jobs"] if job["status"] == "in_progress" and job.get("runner_name") == runner_name]
     c.require(len(found) == 1, "own in-progress job")
     return found[0]
@@ -89,7 +113,8 @@ def _marker(api, run, job, *, stage, now):
     from tools.cnesdata_delivery.provenance import unzip
     name = stage_open_name(stage, run["id"], run["run_attempt"])
     listing = api.read_conditional(f"{_root()}/runs/{run['id']}/artifacts?per_page=100&page=1")
-    c.require(listing["total_count"] == len(listing["artifacts"]) <= 100, "complete stage-open inventory")
+    if not settled(listing, "artifacts", "complete stage-open inventory"):
+        return None
     found = [item for item in listing["artifacts"] if item["name"] == name]
     c.require(len(found) <= 1, "unique stage-open marker")
     if not found:
@@ -149,8 +174,8 @@ def payload_publication(job, artifacts, step):
 
 def _jobs_by_name(api, run):
     """The run attempt's jobs listing (one conditional read), keyed by job name; a duplicated name is refused."""
-    listing = api.read_conditional(f"{_root()}/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100&page=1")
-    c.require(listing["total_count"] == len(listing["jobs"]) <= 100, "complete payload publication inventory")
+    path = f"{_root()}/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100&page=1"
+    listing = settled_read(lambda: api.read_conditional(path), "jobs", "complete payload publication inventory")
     names = [job["name"] for job in listing["jobs"]]
     c.require(len(names) == len(set(names)), "unique payload producer job")
     return {job["name"]: job for job in listing["jobs"]}
@@ -171,9 +196,9 @@ def wait_for_payloads(api, run, *, producers, ceiling, plan_inputs=None, clock=t
     plan-inputs artifact) is listed, then decide with payload_publication over one jobs listing per poll (conditional
     GETs on both). plan_inputs is (artifact name, own job start seconds) or None."""
     started = clock()
+    path = f"{_root()}/runs/{run['id']}/artifacts?per_page=100&page=1"
     while True:
-        listing = api.read_conditional(f"{_root()}/runs/{run['id']}/artifacts?per_page=100&page=1")
-        c.require(listing["total_count"] == len(listing["artifacts"]) <= 100, "complete payload publication inventory")
+        listing = settled_read(lambda: api.read_conditional(path), "artifacts", "complete payload publication inventory")
         listed = {item["name"] for item in listing["artifacts"]}
         if all("lifecycle-" + producer["step"] in listed for producer in producers) and plan_inputs_present(listing["artifacts"], plan_inputs):
             jobs = _jobs_by_name(api, run) if producers else {}

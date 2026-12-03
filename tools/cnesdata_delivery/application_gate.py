@@ -1740,13 +1740,23 @@ def _phase_b_step(governance):
 SAME_RUN_READ_SECONDS = 20
 
 
+def _settled_read(read, path, guard, seconds, refusal):
+    """Guarded one-shot in-flight run listing: every re-read reserves `seconds` first and checks the guard after."""
+    from tools.cnesdata_delivery.stage_wait import settled_read
+
+    def guarded():
+        guard.check(seconds)
+        listing = read(path)
+        guard.check()
+        return listing
+    return settled_read(guarded, *refusal)
+
+
 def _same_run_job(api, run, *, kind, job_name, guard, poll=False):
     """The unique same-run job with the catalogue name; None while it does not exist."""
-    guard.check(SAME_RUN_READ_SECONDS)
     read = api.read_conditional if poll else api.read
-    jobs = read(f"repos/{c.REPOSITORY}/actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100&page=1")
-    guard.check()
-    c.require(jobs["total_count"] == len(jobs["jobs"]) <= 100, f"complete {kind} publication inventory")
+    path = f"repos/{c.REPOSITORY}/actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100&page=1"
+    jobs = _settled_read(read, path, guard, SAME_RUN_READ_SECONDS, ("jobs", f"complete {kind} publication inventory"))
     found = [job for job in jobs["jobs"] if job["name"] == job_name]
     c.require(len(found) <= 1, f"unique {kind} producer job")
     return found[0] if found else None
@@ -1756,10 +1766,8 @@ def _job_artifact(api, run, owner, job, *, kind, name, guard, now):
     """The unique artifact name inside the completed-success job interval, authenticated by lifecycle_artifact."""
     from tools.cnesdata_delivery.provenance import lifecycle_artifact
     c.require(job is not None and job["status"] == "completed" and job["conclusion"] == "success", f"completed {kind} producer")
-    guard.check(20)
-    artifacts = api.read(f"repos/{c.REPOSITORY}/actions/runs/{run['id']}/artifacts?per_page=100&page=1")
-    guard.check()
-    c.require(artifacts["total_count"] == len(artifacts["artifacts"]) <= 100, f"complete {kind} publication inventory")
+    path = f"repos/{c.REPOSITORY}/actions/runs/{run['id']}/artifacts?per_page=100&page=1"
+    artifacts = _settled_read(api.read, path, guard, 20, ("artifacts", f"complete {kind} publication inventory"))
     candidates = [item for item in artifacts["artifacts"] if item["name"] == name
                   and c.instant(job["started_at"]) < c.instant(item["created_at"]) < c.instant(job["completed_at"])]
     c.require(len(candidates) == 1, f"unique {kind} publication in job interval")
@@ -2377,11 +2385,10 @@ HOST_MEMBER, HOST_MEMBER_LIMIT, HOST_ZIP_LIMIT = "host-handoff.json", 32768, 655
 
 def _host_job(api, owner, guard, name=HOST_JOB):
     run_id, attempt = owner["run_id"], owner["run_attempt"]
-    guard.check(20)
-    listing = api.read(f"repos/{c.REPOSITORY}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100&page=1")
-    guard.check()
+    path = f"repos/{c.REPOSITORY}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100&page=1"
+    listing = _settled_read(api.read, path, guard, 20, ("jobs", "host handoff job inventory"))
     found = [job for job in listing["jobs"] if job["name"] == name]
-    c.require(listing["total_count"] == len(listing["jobs"]) <= 100 and len(found) == 1, "host handoff job inventory")
+    c.require(len(found) == 1, "host handoff job inventory")
     job = found[0]
     c.require((job["run_id"], job["run_attempt"], job["head_sha"]) == (run_id, attempt, owner["source_sha"])
               and job["status"] == "completed" and job["conclusion"] in {"success", "failure"}, "host handoff job identity")
@@ -2396,10 +2403,8 @@ def _host_job(api, owner, guard, name=HOST_JOB):
 
 def _host_handoff_archive(api, owner, job, guard, artifact="cnesdata-host-handoff"):
     run_id = owner["run_id"]
-    guard.check(20)
-    listing = api.read(f"repos/{c.REPOSITORY}/actions/runs/{run_id}/artifacts?per_page=100&page=1")
-    guard.check()
-    c.require(listing["total_count"] == len(listing["artifacts"]) <= 100, "host handoff artifact inventory")
+    path = f"repos/{c.REPOSITORY}/actions/runs/{run_id}/artifacts?per_page=100&page=1"
+    listing = _settled_read(api.read, path, guard, 20, ("artifacts", "host handoff artifact inventory"))
     found = [item for item in listing["artifacts"] if item["name"] == f"{artifact}-{run_id}-{owner['run_attempt']}"]
     c.require(len(found) == 1, "host handoff artifact unique")
     meta = found[0]
