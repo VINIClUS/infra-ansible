@@ -196,7 +196,7 @@ class SourceResolver:
             require(not module, "iam=nested_module_unsupported")
             file = "main.tf"
         elif kind == "locals":
-            if module == "runtime_iam" and field.startswith("mode_canary"):
+            if module == "runtime_iam" and field.startswith("mode_"):
                 require(self.mode_scope(), "iam=mode_local_scope")
                 return directory + "/mode-canary.tf"
             if module == "runtime_iam" and field.startswith("static_"):

@@ -7,7 +7,7 @@ import pytest
 
 from tools.cnesdata_delivery import contract as c
 from tools.cnesdata_delivery import iam_boundary as ib
-from tools.cnesdata_delivery.iam_expression import Budget, DynamicError, Evaluator, Pending, parse
+from tools.cnesdata_delivery.iam_expression import Budget, DynamicError, Evaluator, MissingTraversal, Pending, parse
 
 FIXTURES = Path(__file__).parent / "fixtures"
 SOURCES = FIXTURES / "cnesdata_delivery_sources"
@@ -15,6 +15,17 @@ S18 = FIXTURES / "cnesdata_delivery_s18_static_promotion.tf"
 S18_SHA256 = "d0bc3a89e5238016b290ca202de9344911ca5270ebce7626e96addbb020e502a"
 STATIC = "infra/opentofu/modules/runtime-iam/static-promotion.tf"
 MAIN = "infra/opentofu/env/prod/main.tf"
+MODE = "infra/opentofu/modules/runtime-iam/mode-canary.tf"
+MODE_CANARY = FIXTURES / "cnesdata_delivery_s18_mode_canary.tf"
+MODE_CANARY_SHA256 = "739558de5fb2017e64afc7fffa174c30e46e7740203b1df31c819de553983df3"
+RENDERED = FIXTURES / "cnesdata_delivery_s18_static_policies.json"
+# OpenTofu 1.13.9 `tofu output -raw` of local.static_policies over the S18 locals block, offline, OPERATIONAL inputs.
+RENDERED_SHA256 = {
+    "vector": {"normal": "490ed9a4d05bbcae5f4a7c31d8b988e85d0d87350743506bf5ad28096ba750ce",
+               "recovery": "e9f86d2050ea3428f5401dd2ce920f11d381b0e89c06035bbbaf0007a6230733"},
+    "multipart": {"normal": "490ed9a4d05bbcae5f4a7c31d8b988e85d0d87350743506bf5ad28096ba750ce",
+                  "recovery": "02d0e4729fb730138c37e3e84a3bf220a9d1988961dd69a719ca57eae2bcbcda"},
+}
 ACCOUNT = "111122223333"
 ROLE = "module.runtime_iam.aws_iam_role.static_observer[0]"
 POLICY = "module.runtime_iam.aws_iam_role_policy.static_observer[0]"
@@ -193,8 +204,12 @@ def _raise(error):
 
 
 @pytest.mark.parametrize("source,lookup,error", [
-    ('try(var.web.arn == "x", false)', lambda path, scope: "x", "iam=try_scope"),
-    ('try([for key in var.keys : key], "")', lambda path, scope: [], "iam=try_scope"),
+    ("try(var.web.arn == var.other, false)", lambda path, scope: "x", "iam=try_scope"),
+    ('try(var.web.arn > 1, false)', lambda path, scope: 2, "iam=try_scope"),
+    ("try([for key in aws_s3_bucket.this : key], [])", lambda path, scope: [], "iam=try_scope"),
+    ("try([for key in var.keys : key], [1])", lambda path, scope: [], "iam=try_scope"),
+    ("try(flatten(var.keys), [])", lambda path, scope: [], "iam=try_scope"),
+    ('try(var.web.arn == "x", false)', lambda path, scope: Pending("arn"), "iam=condition_unknown"),
     ("try(var.web.arn, var.fallback)", lambda path, scope: "x", "iam=try_scope"),
     ('try(aws_s3_bucket.this.arn, "")', lambda path, scope: "x", "iam=try_scope"),
     ('try(var.web[*].arn, "")', lambda path, scope: ["x"], "iam=try_scope"),
@@ -267,3 +282,125 @@ def test_politicas_de_modo_seguem_o_plano_sem_avaliar_a_fonte():
     resolver = ib.prepare(plan, inputs, ACCOUNT, "application-prepare", sources, mode="mode-canary")
     assert len(resolver.traces) == 4
     assert resolver.policy(rows[0]["address"]) == planned
+
+
+OPERATIONAL = {
+    "mode": "operational", "candidate_keys": ["assets/app.js", "index.html", "theme-init.js"],
+    "rollback_versions": [{"key": "index.html", "version_id": "Prev.Index_1"},
+                          {"key": "theme-init.js", "version_id": "Prev+Theme=2"}],
+    "retire_versions": [{"key": "assets/old.js", "version_id": "Old~Version/3"},
+                        {"key": "assets/old.js", "version_id": "Older-4"}],
+    "multipart_keys": [], "enabled_until": "2027-02-12T00:00:00Z",
+    "binding": {"release_id": "r1", "run_id": 42, "run_attempt": 1, "generation": 2, "product_source_sha": "a" * 40,
+                "shared_source_sha": "b" * 40, "static_plan_sha256": "c" * 64},
+    "application_promotion": {"enabled_until": "2027-02-12T00:00:00Z"}, "inventory_sha256": "d" * 64,
+}
+MULTIPART = {"multipart_keys": ["assets/big.js", "index.html"]}
+
+
+def _instance(kind, alias, after, unknown):
+    return {"address": f"module.runtime_iam.{kind}.{alias}[0]", "module_address": "module.runtime_iam", "mode": "managed",
+            "type": kind, "name": alias, "index": 0,
+            "change": {"actions": ["create"], "before": None, "after": after, "after_unknown": unknown}}
+
+
+def _operational_plan(variant):
+    plan = _plan("E2SYNTHETIC0")
+    promotion = copy.deepcopy(OPERATIONAL) | (MULTIPART if variant == "multipart" else {})
+    plan["variables"]["static_promotion"]["value"] = promotion
+    for address in (ROLE, POLICY):
+        change = _row(plan, address)["change"]
+        change.update(actions=["no-op"], before=copy.deepcopy(change["after"]))
+    rendered = json.loads(RENDERED.read_text())[variant]
+    module = plan["configuration"]["root_module"]["module_calls"]["runtime_iam"]["module"]
+    observer = [row for row in module["resources"] if row["name"] == "static_observer"]
+    for alias in ("normal", "recovery"):
+        assert c.sha(rendered[alias].encode()) == RENDERED_SHA256[variant][alias]
+        name = "cnesdata-prod-static-" + alias
+        plan["resource_changes"] += [
+            _instance("aws_iam_role", "static_" + alias, {"name": name, "max_session_duration": 3600},
+                      {"arn": True, "id": True, "unique_id": True}),
+            _instance("aws_iam_role_policy", "static_" + alias,
+                      {"name": name + "-runtime", "role": name, "policy": rendered[alias]}, {"id": True})]
+        module["resources"] += json.loads(json.dumps(observer).replace("static_observer", "static_" + alias)
+                                          .replace("local.static_enabled", "local.static_operational")
+                                          .replace(".observer", "." + alias))
+    return plan, promotion, rendered
+
+
+@pytest.mark.parametrize("variant", ["vector", "multipart"])
+def test_prepare_operational_resolve_normal_e_recovery_da_fonte_s18(variant):
+    from fixtures.cnesdata_delivery_lifecycle import STATIC_POLICY_VECTOR
+    plan, promotion, rendered = _operational_plan(variant)
+    resolver = ib.prepare(plan, {"static_promotion": promotion}, ACCOUNT, "application-prepare", _sources(),
+                          mode="operational")
+    assert resolver.traces == {f"module.runtime_iam.aws_iam_role_policy.static_{alias}[0]":
+                               {f"module.runtime_iam.aws_iam_role.static_{alias}[0]"} for alias in ("normal", "recovery")}
+    for alias in ("normal", "recovery"):
+        assert resolver.evaluate("runtime_iam", ("ref", ("local", "static_policies", alias))) == rendered[alias]
+    assert RENDERED_SHA256[variant]["normal"] == STATIC_POLICY_VECTOR["normal"]["sha256"]
+
+
+def test_prepare_operational_recusa_politica_planejada_divergente_da_fonte():
+    plan, promotion, _ = _operational_plan("vector")
+    _row(plan, "module.runtime_iam.aws_iam_role_policy.static_recovery[0]")["change"]["after"]["policy"] = (
+        json.loads(RENDERED.read_text())["multipart"]["recovery"])
+    with pytest.raises(ValueError, match="iam=known_source_policy"):
+        ib.prepare(plan, {"static_promotion": promotion}, ACCOUNT, "application-prepare", _sources(), mode="operational")
+
+
+@pytest.mark.parametrize("source,lookup,expected", [
+    ('try(var.web.mode == "operational", false)', _raise(MissingTraversal("iam=selector")), False),
+    ('try(var.web.mode == "operational", false)', lambda path, scope: "operational", True),
+    ('try(var.web.mode != "operational", true)', _raise(MissingTraversal("iam=selector_type")), True),
+    ("try([for key in var.keys : key], [])", _raise(MissingTraversal("iam=object_binding")), []),
+    ("try([for key in var.keys : key], [])", lambda path, scope: ["a"] if path[0] == "var" else scope[path[0]], ["a"]),
+    ("try(flatten([for key in var.keys : [key, key]]), [])", lambda path, scope: ["a"] if path[0] == "var" else scope[path[0]],
+     ["a", "a"]),
+    ("try(var.web.binding, {})", _raise(MissingTraversal("iam=selector")), {}),
+])
+def test_try_estreito_cobre_as_formas_operacionais_da_fonte_s18(source, lookup, expected):
+    assert _evaluate(source, lookup) == expected
+
+
+def _mode_plan():
+    closed = json.dumps({"Version": "2012-10-17", "Statement": [{"Effect": "Deny", "Action": "*", "Resource": "*"}]})
+    plan = _plan()
+    call = plan["configuration"]["root_module"]["module_calls"]["runtime_iam"]
+    call["expressions"]["mode_canary"] = {"references": ["var.mode_canary"]}
+    call["module"]["resources"], plan["resource_changes"] = [], []
+    for alias in ("mode_seed", "mode_dispatch", "mode_audit_launch", "mode_observe"):
+        name = "cnesdata-prod-" + alias.replace("_", "-")
+        names = {"references": [f"local.mode_names.{alias}", "local.mode_names"]}
+        role = {"references": [f"aws_iam_role.{alias}[0].name", f"aws_iam_role.{alias}[0]", f"aws_iam_role.{alias}"]}
+        policy = {"references": [f"local.mode_policies.{alias}", "local.mode_policies"]}
+        for kind, after, expressions in (("aws_iam_role", {"name": name}, {"name": names}),
+                                         ("aws_iam_role_policy", {"name": name + "-runtime", "role": name, "policy": closed},
+                                          {"name": names, "role": role, "policy": policy})):
+            plan["resource_changes"].append(_instance(kind, alias, after, {}))
+            call["module"]["resources"].append({"address": f"{kind}.{alias}", "mode": "managed", "type": kind, "name": alias,
+                                                "count_expression": {"references": ["local.mode_enabled"]},
+                                                "expressions": expressions})
+    plan["variables"]["mode_canary"] = {"value": {"fixture_only": True}}
+    return plan
+
+
+def test_prepare_mode_canary_le_os_locals_mode_do_mode_canary_tf_real():
+    raw = MODE_CANARY.read_bytes()
+    assert c.sha(raw) == MODE_CANARY_SHA256
+    resolver = ib.prepare(_mode_plan(), {"mode_canary": {"fixture_only": True}}, ACCOUNT, "application-prepare",
+                          _sources() | {MODE: raw}, mode="mode-canary")
+    assert len(resolver.traces) == 4
+    for address in resolver.traces:
+        assert resolver.role_producer(address) == address.replace("aws_iam_role_policy", "aws_iam_role")
+    assert _local(resolver, "mode_names")["mode_audit_launch"] == "cnesdata-prod-mode-audit-launch"
+
+
+def test_locals_mode_exigem_escopo_de_modo():
+    from tools.cnesdata_delivery.iam_source import SourceResolver
+    plan, sources = _plan(), _sources() | {MODE: MODE_CANARY.read_bytes()}
+    resolver = SourceResolver(plan, sources, {"generated_inputs": {"static_promotion": STATIC_PROMOTION},
+                                              "account_id": ACCOUNT, "region": "us-east-2",
+                                              "purpose": "application-prepare", "mode": "observer-bootstrap"})
+    with pytest.raises(ValueError, match="iam=mode_local_scope"):
+        _local(resolver, "mode_enabled")

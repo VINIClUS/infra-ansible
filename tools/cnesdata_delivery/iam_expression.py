@@ -275,7 +275,7 @@ class Evaluator:
         return handlers[kind](node, environment, depth + 1)
 
     def narrow_try(self, node: Expr, scope: Node, depth: int) -> Any:
-        require(len(node[2]) == 2 and narrow_traversal(node[2][0]) and constant(node[2][1]), "iam=try_scope")
+        require(len(node[2]) == 2 and narrow_attempt(node[2][0]) and fallback(node[2][1]), "iam=try_scope")
         try:
             return self.value(node[2][0], scope, depth)
         except MissingTraversal:
@@ -347,6 +347,18 @@ def narrow_traversal(node: Expr) -> bool:
 
 def constant(node: Expr) -> bool:
     return node[0] == "literal" or node[0] == "template" and all(type(part) is str for part in node[1])
+
+
+def narrow_attempt(node: Expr) -> bool:
+    if node[0:2] == ("call", "flatten") and len(node[2]) == 1:
+        return node[2][0][0] == "for" and narrow_traversal(node[2][0][2])
+    if node[0] == "binary" and node[1] in {"==", "!="}:
+        return narrow_traversal(node[2]) and constant(node[3]) or constant(node[2]) and narrow_traversal(node[3])
+    return narrow_traversal(node) or node[0] == "for" and narrow_traversal(node[2])
+
+
+def fallback(node: Expr) -> bool:
+    return constant(node) or node in {("list", ()), ("object", ())}
 
 
 def function(name: str, args: list[Any]) -> Any:
