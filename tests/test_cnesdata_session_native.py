@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from test_cnesdata_delivery_oidc import render, variables
+from test_cnesdata_delivery_oidc import render, rendered_policies, variables
 from fixtures.cnesdata_delivery_oidc_native import Native
 from fixtures.cnesdata_iam_evaluation import allowed
 from fixtures.cnesdata_session_cases import assert_matrix, inline
@@ -57,17 +57,13 @@ def test_documentos_nativos_preservam_intersecao_com_uniao_e_deny_global(
         "infrastructure_plan_role_arn",
         "infrastructure_deploy_role_arn",
     }
-    assert not any(
-        "attachment" in address or "permissions_boundary" in address
-        for address in resources
-    )
+    assert not any("permissions_boundary" in address for address in resources)
+    assert {address for address in resources if "attachment" in address} == {
+        f'aws_iam_role_policy_attachment.delivery_product_read["{role}-b"]'
+        for role in ("plan", "deploy")
+    }
     for role in ("plan", "deploy"):
-        identity = json.loads(
-            resources[f'aws_iam_role_policy.delivery["{role}"]']["policy"]
-        )
-        managed = json.loads(
-            resources[f'aws_iam_policy.delivery_session["{role}"]']["policy"]
-        )
+        identity, managed = rendered_policies(resources, role)
         session = inline(governance, role)
         assert_matrix(
             identity, managed, json.loads(session["Policy"]),

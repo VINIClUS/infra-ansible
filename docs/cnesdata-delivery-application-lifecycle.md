@@ -612,10 +612,15 @@ NotAction Deny on them; deploy and application receive nothing. Version-exact
 access still comes only from the ephemeral sessions of `activation_request`.
 Native tests prove the default documents are unchanged, no version or
 retention Allow exists outside the keys, and the session intersections. The
-plan identity reads its own role only if the governed `read_resource_arns` list
-its ARN; no grant was added for this. The operator must list the plan role ARN
-in the protected `read_resource_arns` (the only accepted path); an own-role
-statement in the identity policy was declined as a widening.
+activation ceiling lives only in the plan inline policy; the two attached
+product-read policies (`<prefix>-product-read-a`/`-b`, plan and deploy only,
+owner decision 2026-12-03) carry the `read_resource_arns` reads, each ARN with
+the reads of its own service, and do not change with `activation_read`. The
+plan identity, inline plus attached, reads its own role only if the governed
+`read_resource_arns` list its ARN; no grant was added for this. The operator
+must list the plan role ARN in the protected `read_resource_arns` (the only
+accepted path); an own-role statement in the identity policy was declined as a
+widening.
 
 Not yet proven: see "Merge scope and not-yet-proven" below.
 
