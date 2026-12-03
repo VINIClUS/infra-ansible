@@ -321,7 +321,7 @@ def test_delegate_admits_full_process_timeout_before_start(monkeypatch, tmp_path
               "input_deadline": 3000, "stage": "phase-b", "admitted_at": 1000, "deadline": 1360,
               "decision": None, "checkpoint_sha256": "a" * 64, "windows": MINIMUM_WINDOWS}
     class View:
-        def check(self):
+        def alive(self):
             return {"lifecycle": window}
     started = []
     monkeypatch.setattr(Watchdog, "run", lambda self, command, **kwargs: started.append(command))

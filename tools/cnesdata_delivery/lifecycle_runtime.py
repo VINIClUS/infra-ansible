@@ -992,7 +992,7 @@ class LifecycleWatchdog(Watchdog):
     def check(self, operation_seconds=1):
         lc.phase_capacity(self.window, now=self.clock(), credential_deadline=self.credential_deadline, operation_seconds=max(20, operation_seconds))
         c.require(not self.cancelled, "lifecycle cancelled")
-        record = self.lease.check()
+        record = self.lease.alive()
         c.require(record["lifecycle"] == self.window, "phase checkpoint superseded")
         lc.phase_capacity(self.window, now=self.clock(), credential_deadline=self.credential_deadline, operation_seconds=operation_seconds)
 

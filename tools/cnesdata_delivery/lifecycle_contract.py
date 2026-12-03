@@ -4,6 +4,7 @@ The legacy plan/apply envelopes and 1980-second initial admission remain separat
 No credentials, network, caller commands or lifecycle side effects in this module.
 """
 import base64
+import copy
 import hashlib
 import json
 import posixpath
@@ -2038,20 +2039,37 @@ class DelegatedLeaseView:
         self.store, self.binding = store, dict(binding)
         self.clock, self.monotonic = clock, monotonic or clock
         self.failed = False
+        self.observed = None
 
     def check(self):
         try:
             c.require(not self.failed, "delegated owner previously uncertain")
+            read_at = self.monotonic()
             value, etag = self.store.get()
             c.require(value is not None and etag is not None and value.get("status") == "held"
                       and owner_binding(value) == self.binding, "delegated owner changed/released")
             c.require(type(value.get("expires_at")) is int and value["expires_at"] > self.clock() + 157,
                       "delegated owner expiry")
             self.acquired_at = value["acquired_at"]
-            if hasattr(self.store, "deadline"):
-                c.require(self.monotonic() + 157 < self.store.deadline(value["expires_at"]),
-                          "delegated owner clock uncertainty")
+            deadline = self.store.deadline(value["expires_at"]) if hasattr(self.store, "deadline") else None
+            c.require(deadline is None or self.monotonic() + 157 < deadline, "delegated owner clock uncertainty")
+            self.observed = read_at, copy.deepcopy(value), deadline
             return value
+        except Exception:
+            self.failed = True
+            raise
+
+    def alive(self):
+        """Liveness only: reuses the last fresh read for LIVENESS_READ_SECONDS; never act on the value."""
+        from tools.cnesdata_delivery.coordination_lease import LIVENESS_READ_SECONDS
+        if self.observed is None or not 0 <= self.monotonic() - self.observed[0] < LIVENESS_READ_SECONDS:
+            return self.check()
+        try:
+            c.require(not self.failed, "delegated owner previously uncertain")
+            _, value, deadline = self.observed
+            c.require(value["expires_at"] > self.clock() + 157, "delegated owner expiry")
+            c.require(deadline is None or self.monotonic() + 157 < deadline, "delegated owner clock uncertainty")
+            return copy.deepcopy(value)
         except Exception:
             self.failed = True
             raise

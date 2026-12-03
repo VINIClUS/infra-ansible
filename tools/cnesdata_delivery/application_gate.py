@@ -2208,7 +2208,7 @@ class Keeper:
             self.evidence_aws.put(self.governance["evidence_bucket"], prefix + "checkpoint.json", raw)
             class Guard:
                 def check(inner, seconds=0):
-                    self.lease.check()
+                    self.lease.alive()
             observed = keeper_transport(aws=self.evidence_aws, governance=self.governance, owner=owner,
                                        predecessor=reference, guard=Guard())
             c.require(c.canonical(observed) == raw, "keeper conditional publication readback")
@@ -2277,7 +2277,7 @@ class Keeper:
             self.lease.renew()
             self.last_renewed = self.monotonic()
         else:
-            self.lease.check()
+            self.lease.alive()
 
 
     def finish(self, reference):
@@ -2310,7 +2310,7 @@ class Keeper:
         from tools.cnesdata_delivery.lifecycle_runtime import keeper_transport
         class Guard:
             def check(inner, seconds=0):
-                self.lease.check()
+                self.lease.alive()
         transport = keeper_transport(aws=self.evidence_aws, governance=self.governance, owner=owner,
                                      predecessor=self.predecessor_reference, guard=Guard())
         c.require(c.canonical(transport) == self.transport_raw
@@ -2566,7 +2566,7 @@ class KeeperGuard:
     def check(self, seconds=0):
         c.require(type(seconds) in (int, float) and 0 <= seconds <= 907, "bounded guard reservation")
         self.keeper.tick()
-        self.keeper.lease.check()
+        self.keeper.lease.alive()
 
 
 def run_closed_ready(*, keeper, request_raw, owner, window, inputs, activation_sha256, capability, product, source,
@@ -3482,7 +3482,7 @@ def keeper_loop(keeper, *, next_event, handlers, terminal, poll=5, sleep=time.sl
     c.integer(poll, 1, 25)
     while True:
         keeper.tick()
-        window = keeper.lease.check()["lifecycle"]
+        window = keeper.lease.alive()["lifecycle"]
         if window["stage"] == "final":
             return terminal.final(keeper)
         c.require(window["stage"] != "recovery" or keeper.clock() < window["deadline"],
