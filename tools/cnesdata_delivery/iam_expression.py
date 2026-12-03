@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import json
 import re
-from urllib.parse import quote_plus
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import quote_plus
 
 from tools.cnesdata_delivery.contract import require
 from tools.cnesdata_delivery.contract import canonical as canonical_bytes
@@ -276,10 +277,12 @@ class Evaluator:
 
     def narrow_try(self, node: Expr, scope: Node, depth: int) -> Any:
         require(len(node[2]) == 2 and narrow_attempt(node[2][0]) and fallback(node[2][1]), "iam=try_scope")
+        owned, rebuild = owned_traversal(node[2][0])
         try:
-            return self.value(node[2][0], scope, depth)
+            known = self.value(owned, scope, depth)
         except MissingTraversal:
             return self.value(node[2][1], scope, depth)
+        return self.value(rebuild(("literal", known)), scope, depth)
 
     def container(self, node: Expr, scope: Node, depth: int) -> Any:
         if node[0] == "object":
@@ -355,6 +358,19 @@ def narrow_attempt(node: Expr) -> bool:
     if node[0] == "binary" and node[1] in {"==", "!="}:
         return narrow_traversal(node[2]) and constant(node[3]) or constant(node[2]) and narrow_traversal(node[3])
     return narrow_traversal(node) or node[0] == "for" and narrow_traversal(node[2])
+
+
+def owned_traversal(node: Expr) -> tuple[Expr, Callable[[Expr], Expr]]:
+    """Returns: a travessia do próprio try e a reconstrução da tentativa com o valor já resolvido."""
+    if node[0] == "call":
+        inner, rebuild = owned_traversal(node[2][0])
+        return inner, lambda known: (node[0], node[1], (rebuild(known),))
+    if node[0] == "for":
+        return node[2], lambda known: node[:2] + (known,) + node[3:]
+    if node[0] == "binary":
+        side = 2 if narrow_traversal(node[2]) else 3
+        return node[side], lambda known: node[:side] + (known,) + node[side + 1:]
+    return node, lambda known: known
 
 
 def fallback(node: Expr) -> bool:

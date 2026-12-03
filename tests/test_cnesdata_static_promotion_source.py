@@ -25,6 +25,8 @@ RENDERED_SHA256 = {
                "recovery": "e9f86d2050ea3428f5401dd2ce920f11d381b0e89c06035bbbaf0007a6230733"},
     "multipart": {"normal": "490ed9a4d05bbcae5f4a7c31d8b988e85d0d87350743506bf5ad28096ba750ce",
                   "recovery": "02d0e4729fb730138c37e3e84a3bf220a9d1988961dd69a719ca57eae2bcbcda"},
+    "sem-rollback": {"normal": "490ed9a4d05bbcae5f4a7c31d8b988e85d0d87350743506bf5ad28096ba750ce",
+                     "recovery": "85f32baa03bf62d9d5a2858083568e8e6262ac555be5698c48f2761d93450532"},
 }
 ACCOUNT = "111122223333"
 ROLE = "module.runtime_iam.aws_iam_role.static_observer[0]"
@@ -295,7 +297,8 @@ OPERATIONAL = {
                 "shared_source_sha": "b" * 40, "static_plan_sha256": "c" * 64},
     "application_promotion": {"enabled_until": "2027-02-12T00:00:00Z"}, "inventory_sha256": "d" * 64,
 }
-MULTIPART = {"multipart_keys": ["assets/big.js", "index.html"]}
+VARIANTS = {"vector": {}, "multipart": {"multipart_keys": ["assets/big.js", "index.html"]},
+            "sem-rollback": {"rollback_versions": []}}
 
 
 def _instance(kind, alias, after, unknown):
@@ -306,7 +309,7 @@ def _instance(kind, alias, after, unknown):
 
 def _operational_plan(variant):
     plan = _plan("E2SYNTHETIC0")
-    promotion = copy.deepcopy(OPERATIONAL) | (MULTIPART if variant == "multipart" else {})
+    promotion = copy.deepcopy(OPERATIONAL) | VARIANTS[variant]
     plan["variables"]["static_promotion"]["value"] = promotion
     for address in (ROLE, POLICY):
         change = _row(plan, address)["change"]
@@ -328,7 +331,7 @@ def _operational_plan(variant):
     return plan, promotion, rendered
 
 
-@pytest.mark.parametrize("variant", ["vector", "multipart"])
+@pytest.mark.parametrize("variant", sorted(VARIANTS))
 def test_prepare_operational_resolve_normal_e_recovery_da_fonte_s18(variant):
     from fixtures.cnesdata_delivery_lifecycle import STATIC_POLICY_VECTOR
     plan, promotion, rendered = _operational_plan(variant)
@@ -361,6 +364,39 @@ def test_prepare_operational_recusa_politica_planejada_divergente_da_fonte():
 ])
 def test_try_estreito_cobre_as_formas_operacionais_da_fonte_s18(source, lookup, expected):
     assert _evaluate(source, lookup) == expected
+
+
+def _bound(keys):
+    def lookup(path, scope):
+        value, fields = (keys, path[2:]) if path[0] == "var" else (scope[path[0]], path[1:])
+        for field in fields:
+            if type(value) is not dict or field not in value:
+                raise MissingTraversal("iam=selector")
+            value = value[field]
+        return value
+    return lookup
+
+
+@pytest.mark.parametrize("source", [
+    "try([for ref in var.keys : ref.missing], [])",
+    "try(flatten([for ref in var.keys : [ref.key, ref.missing]]), [])",
+])
+def test_try_estreito_propaga_ausencia_no_corpo_do_for(source):
+    with pytest.raises(MissingTraversal, match="iam=selector"):
+        _evaluate(source, _bound([{"key": "index.html"}]))
+    assert _evaluate("try([for ref in var.keys : ref.key], [])", _bound([{"key": "index.html"}])) == ["index.html"]
+
+
+@pytest.mark.parametrize("field,alias", [("retire_versions", "normal"), ("rollback_versions", "recovery")])
+def test_operational_propaga_versao_sem_atributo_no_corpo_do_for(field, alias):
+    from tools.cnesdata_delivery.iam_source import SourceResolver
+    plan, promotion, _ = _operational_plan("vector")
+    promotion[field][0].pop("version_id")
+    resolver = SourceResolver(plan, _sources(), {"generated_inputs": {"static_promotion": promotion},
+                                                 "account_id": ACCOUNT, "region": "us-east-2",
+                                                 "purpose": "application-prepare", "mode": "operational"})
+    with pytest.raises(ValueError, match="iam=selector"):
+        resolver.evaluate("runtime_iam", ("ref", ("local", "static_policies", alias)))
 
 
 def _mode_plan():
