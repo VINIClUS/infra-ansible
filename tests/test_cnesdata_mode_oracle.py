@@ -427,9 +427,10 @@ def _operational_source_case():
 @pytest.mark.parametrize("alias,shape,refusal", [
     ("mode_seed", "object", None),
     ("static_normal", "object", "iam=constant_binding"),
-    ("mode_seed", "list", "iam=constant_binding"),
+    ("mode_seed", "list", None),
 ])
 def test_prepare_operational_isenta_jsonencode_sem_constante_so_no_documento_de_modo(alias, shape, refusal):
+    """X14 decision: the mode policy source is never evaluated, so its document shape no longer refuses."""
     from tools.cnesdata_delivery.iam_boundary import prepare
     plan, sources, inputs, configured = _operational_source_case()
     policy, = [row for row in configured if row["address"] == "aws_iam_role_policy." + alias]

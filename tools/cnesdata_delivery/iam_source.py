@@ -14,8 +14,10 @@ from tools.cnesdata_delivery.iam_expression import (
     Budget,
     Evaluator,
     Expr,
+    MissingTraversal,
     Pending,
     attributes,
+    narrow_traversal,
     parse,
     pending,
     reference_sets,
@@ -57,6 +59,7 @@ TYPES = {
     "aws_s3_bucket": "bucket",
     "aws_ecr_repository": "name",
     "aws_cloudwatch_log_group": "name",
+    "aws_cloudfront_distribution": "id",
 }
 
 
@@ -193,7 +196,7 @@ class SourceResolver:
             require(not module, "iam=nested_module_unsupported")
             file = "main.tf"
         elif kind == "locals":
-            if module == "runtime_iam" and field.startswith("mode_canary"):
+            if module == "runtime_iam" and field.startswith("mode_"):
                 require(self.mode_scope(), "iam=mode_local_scope")
                 return directory + "/mode-canary.tf"
             if module == "runtime_iam" and field.startswith("static_"):
@@ -263,9 +266,13 @@ class SourceResolver:
                 require(configured.get("constant_value") == value or encoded_mode_document, "iam=constant_binding")
 
     def evaluate(self, module: str, node: Expr, scope: Node | None = None) -> Any:
-        return Evaluator(lambda path, values: self.lookup(module, path, values), self.budget).value(
-            node, scope
-        )
+        try:
+            return Evaluator(lambda path, values: self.lookup(module, path, values), self.budget).value(
+                node, scope
+            )
+        except MissingTraversal as error:
+            # A miss inside another source attribute is that attribute's error, never the caller's try fallback.
+            raise ValueError(str(error)) from None
 
     def access(self, module: str, node: Expr, tail: tuple[Any, ...]) -> Any:
         self.budget.spend("steps")
@@ -274,7 +281,8 @@ class SourceResolver:
         if tail and node[0] == "object":
             values = dict(node[1])
             field = tail[0][1] if type(tail[0]) is tuple else tail[0]
-            require(field in values, "iam=object_binding")
+            if field not in values:
+                raise MissingTraversal("iam=object_binding")
             return self.access(module, values[field], tail[1:])
         if node[0] == "ref":
             return self.lookup(module, node[1] + tail, {})
@@ -383,6 +391,8 @@ class SourceResolver:
         if isinstance(value, Identity):
             return self.select(self.identity(value, field), rest)
         field = field[1] if type(field) is tuple else field
+        if value is None or type(value) is dict and type(field) is str and field not in value:
+            raise MissingTraversal("iam=selector_type" if value is None else "iam=selector")
         require(type(value) in (dict, list), "iam=selector_type")
         require(
             (type(field) is int and type(value) is list and 0 <= field < len(value))
@@ -397,6 +407,11 @@ class SourceResolver:
         value = identity.fields.get(field)
         if type(value) is not str or not value:
             raise ValueError("iam=identity_name")
+        if identity.kind == "aws_cloudfront_distribution":
+            # Provider-assigned id: no source attribute names it, so the inventory and exact ARN bind it.
+            require(bool(re.fullmatch(r"[A-Z0-9]{1,64}", value)), "iam=identity_name")
+            self.instance_scope(identity.address)
+            return value
         module, local = (
             identity.address.removeprefix("module.").split(".", 1)
             if identity.address.startswith("module.")
@@ -445,6 +460,7 @@ class SourceResolver:
             "aws_s3_bucket": "arn:aws:s3:::",
             "aws_ecr_repository": f"arn:aws:ecr:{region}:{account}:repository/",
             "aws_cloudwatch_log_group": f"arn:aws:logs:{region}:{account}:log-group:",
+            "aws_cloudfront_distribution": f"arn:aws:cloudfront::{account}:distribution/",
         }
         expected = prefixes[kind] + name
         suffix = (
@@ -459,10 +475,13 @@ class SourceResolver:
     def policy(self, address: str) -> Node | Pending:
         """Returns: documento integral da fonte, ou placeholder somente antes do readback."""
         require(address in self.policies, "iam=policy_scope")
+        if address in MODE_POLICIES:
+            return self.planned_policy(address)
         module, local = address.removeprefix("module.").split(".", 1)
         node = self.attribute(module, ("resource", local.split("[", 1)[0], "policy"))
         require(
-            node[0:2] == ("call", "jsonencode") and len(node[2]) == 1 and node[2][0][0] == "object",
+            node[0:2] == ("call", "jsonencode") and len(node[2]) == 1 and node[2][0][0] == "object"
+            or node[0] == "ref" and node[1][0] == "local" and narrow_traversal(node),
             "iam=policy_jsonencode",
         )
         value = self.evaluate(module, node, self.instance_scope(address))
@@ -471,6 +490,16 @@ class SourceResolver:
             return value
         require(type(value) is str and len(value.encode()) <= 65536, "iam=policy_size")
         document = decode_json(value.encode(), limit=65536)
+        require(type(document) is dict, "iam=policy_document")
+        return document
+
+    def planned_policy(self, address: str) -> Node:
+        """Returns: documento planejado conhecido; a avaliação efetiva de modo é a autoridade."""
+        change = self.changes[address]["change"]
+        planned = (change.get("after") or {}).get("policy")
+        require(not change.get("after_unknown", {}).get("policy") and type(planned) is str, "iam=mode_unknown_policy")
+        require(len(planned.encode()) <= 65536, "iam=policy_size")
+        document = decode_json(planned.encode(), limit=65536)
         require(type(document) is dict, "iam=policy_document")
         return document
 

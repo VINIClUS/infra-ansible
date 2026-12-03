@@ -732,7 +732,7 @@ def test_fence_prepared_role_readbacks_are_finite_original_and_do_not_admit_sts(
     assert all(row[2]["RoleName"] == name for row in calls)
 
 
-@pytest.mark.parametrize("mutation", ["purpose", "mode", "fallback", "missing", "mixed", "unknown", "input", "input-absent", "policy", "configuration", "role"])
+@pytest.mark.parametrize("mutation", ["purpose", "mode", "fallback", "missing", "mixed", "unknown", "input", "input-absent", "role"])
 def test_mode_prepare_source_boundary_rejects_crossed_or_incomplete_authority(mutation):
     from fixtures.cnesdata_delivery_lifecycle import mode_source_case
     from tools.cnesdata_delivery.iam_boundary import prepare
@@ -755,11 +755,6 @@ def test_mode_prepare_source_boundary_rejects_crossed_or_incomplete_authority(mu
         inputs["mode_canary"] = {"fixture_only": False}
     if mutation == "input-absent":
         plan["variables"].pop("mode_canary")
-    if mutation == "configuration":
-        configured = plan["configuration"]["root_module"]["module_calls"]["runtime_iam"]["module"]["resources"]
-        next(r for r in configured if r["address"] == "aws_iam_role_policy.mode_seed")["expressions"]["policy"] = {"constant_value": "wrong"}
-    if mutation == "policy":
-        policy["change"]["after"]["policy"] = '{"Version":"2012-10-17","Statement":[]}'
     if mutation == "role":
         path = "infra/opentofu/modules/runtime-iam/mode-canary.tf"
         sources[path] = sources[path].replace(b'role = aws_iam_role.mode_seed[0].name', b'role = aws_iam_role.mode_dispatch[0].name')
@@ -767,6 +762,23 @@ def test_mode_prepare_source_boundary_rejects_crossed_or_incomplete_authority(mu
         next(r for r in configured if r["address"] == "aws_iam_role_policy.mode_seed")["expressions"]["role"] = {"references": ["aws_iam_role.mode_dispatch[0].name"]}
     with pytest.raises(ValueError):
         prepare(plan, inputs, "111122223333", purpose, sources, mode=mode)
+
+
+@pytest.mark.parametrize("mutation", ["policy", "configuration"])
+def test_mode_prepare_admite_documento_planejado_sem_ligacao_a_fonte_por_decisao(mutation):
+    """X14 decision: mode documents come from the known plan; mode effective evaluation is their authority."""
+    import json
+    from fixtures.cnesdata_delivery_lifecycle import mode_source_case
+    from tools.cnesdata_delivery.iam_boundary import prepare
+    plan, sources, inputs = mode_source_case()
+    policy = next(r for r in plan["resource_changes"] if r["type"] == "aws_iam_role_policy")
+    if mutation == "configuration":
+        configured = plan["configuration"]["root_module"]["module_calls"]["runtime_iam"]["module"]["resources"]
+        next(r for r in configured if r["address"] == "aws_iam_role_policy.mode_seed")["expressions"]["policy"] = {"constant_value": "wrong"}
+    if mutation == "policy":
+        policy["change"]["after"]["policy"] = '{"Version":"2012-10-17","Statement":[]}'
+    resolver = prepare(plan, inputs, "111122223333", "application-prepare", sources, mode="mode-canary")
+    assert resolver.policy(policy["address"]) == json.loads(policy["change"]["after"]["policy"])
 
 
 @pytest.mark.parametrize("stage", ["initial", "established"])

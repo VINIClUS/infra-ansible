@@ -1533,7 +1533,8 @@ def execute(role):
                       timeout=20, mutating=False)
             c.require(c.loads((temp / "saved.json").read_bytes(), state=True) == c.loads(payload["plan.json"], state=True),
                       "binary/json exact plan")
-            approval = build_approval(governance=governance, step=step, owner=owner, payload=payload, before_raw=before_raw)
+            approval = build_approval(governance=governance, step=step, owner=owner, payload=payload, before_raw=before_raw,
+                                      sources=sources)
             if mode_rows:
                 mode_canary_admission(plan=c.loads(payload["plan.json"], state=True), **mode_arguments)
             result_files = {"approval.json": c.canonical(approval)}
@@ -1550,7 +1551,7 @@ def execute(role):
                       "independent protected step discriminants")
             plan = c.loads(payload["plan.json"], state=True)
             c.require(approval["delta"]["before"] == lc.state_resources(c.loads(before_raw, state=True)), "audit actual full state")
-            lc.validate_delta(plan, approval["delta"])
+            lc.validate_delta(plan, approval["delta"], sources)
             mode_readbacks = None
             if mode_rows:
                 mode_canary_admission(plan=plan, **mode_arguments)
@@ -1774,7 +1775,7 @@ def _approval_stage(plan, specs, matrix, stage):
               "absent drift coverage")
 
 
-def build_approval(*, governance, step, owner, payload, before_raw):
+def build_approval(*, governance, step, owner, payload, before_raw, sources=None):
     """Args: governance, step, owner, payload, before_raw. Returns: approval for the exact saved plan. Raises: ValueError."""
     c.require(step["direction"] == "advance", "audit converge custody unavailable")
     plan, before = c.loads(payload["plan.json"], state=True), c.loads(before_raw, state=True)
@@ -1783,7 +1784,7 @@ def build_approval(*, governance, step, owner, payload, before_raw):
     delta = {"purpose": step["purpose"], "direction": step["direction"], "mode": step["mode"],
              "before": lc.state_resources(before), "original": {}, "created": {},
              "expected_changes_sha256": c.sha(c.canonical(changes))}
-    lc.validate_delta(plan, delta)
+    lc.validate_delta(plan, delta, sources)
     matrix, readbacks_ = drift_handoff.lifecycle(plan, before, governance["source_sha"], step["purpose"])
     c.closed(readbacks_, "before after")
     c.closed(matrix, "matrix_version source_sha purpose before after absent")

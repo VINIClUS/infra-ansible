@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import quote_plus
 
 from tools.cnesdata_delivery.contract import require
 from tools.cnesdata_delivery.contract import canonical as canonical_bytes
@@ -14,14 +16,20 @@ type Expr = tuple[Any, ...]
 type Node = dict[str, Any]
 STRING = r'"(?:\\.|\$\{[^}\n]*\}|[^"\\\n])*"'
 TOKEN = re.compile(
-    rf"\s+|\#[^\n]*|//[^\n]*|/\*[\s\S]*?\*/|{STRING}|[A-Za-z_][\w-]*|[0-9]+|==|!=|\|\||=>|[^\s]"
+    rf"\s+|\#[^\n]*|//[^\n]*|/\*[\s\S]*?\*/|{STRING}|[A-Za-z_][\w-]*|[0-9]+|==|!=|\|\||&&|=>|[^\s]"
 )
 FUNCTIONS = {"jsonencode", "trimsuffix", "concat", "sort", "setunion", "length", "one",
-             "format", "replace", "toset", "split", "reverse", "element", "keys", "try"}
+             "format", "replace", "toset", "split", "reverse", "element", "keys", "try",
+             "merge", "flatten", "trimprefix", "urlencode"}
+DEPTH = 48
 
 
 class DynamicError(ValueError):
     """Only admitted null/index errors may be handled by the API-role try."""
+
+
+class MissingTraversal(ValueError):
+    """Only a missing object attribute or null traversal may be handled by the narrow try."""
 
 
 @dataclass
@@ -76,7 +84,7 @@ class Parser:
         return self.index < len(self.tokens) and self.tokens[self.index] == expected
 
     def expression(self, depth: int = 0) -> Expr:
-        require(depth <= 24, "iam=expression_depth")
+        require(depth <= DEPTH, "iam=expression_depth")
         result = self.binary(0, depth)
         if self.peek("?"):
             self.take("?")
@@ -87,7 +95,7 @@ class Parser:
 
     def binary(self, precedence: int, depth: int) -> Expr:
         result = self.primary(depth + 1)
-        operators = {"||": 1, "==": 2, "!=": 2, ">": 2}
+        operators = {"||": 1, "&&": 2, "==": 3, "!=": 3, ">": 3}
         while self.index < len(self.tokens):
             operator = self.tokens[self.index]
             rank = operators.get(operator, -1)
@@ -98,7 +106,7 @@ class Parser:
         return result
 
     def primary(self, depth: int) -> Expr:
-        require(depth <= 24, "iam=expression_depth")
+        require(depth <= DEPTH, "iam=expression_depth")
         lexeme = self.take()
         if lexeme == "(":
             result = self.expression(depth + 1)
@@ -255,7 +263,8 @@ class Evaluator:
             if node[1] == "try":
                 # Exactly the source API-role parser; this is not a generic exception bypass.
                 expected = ('call', 'try', (('call', 'element', (('call', 'reverse', (('call', 'split', (('template', ('/',)), ('ref', ('var', 'runtime_grants', 'api_role_arn')))),)), ('literal', 0))), ('literal', None)))
-                require(node == expected, "iam=try_scope")
+                if node != expected:
+                    return self.narrow_try(node, environment, depth + 1)
                 try:
                     return self.value(node[2][0], environment, depth + 1)
                 except DynamicError:
@@ -265,6 +274,15 @@ class Evaluator:
         handlers = {"binary": self.binary, "for": self.comprehension, "mapfor": self.comprehension, "template": self.template}
         require(kind in handlers, "iam=ast_unsupported")
         return handlers[kind](node, environment, depth + 1)
+
+    def narrow_try(self, node: Expr, scope: Node, depth: int) -> Any:
+        require(len(node[2]) == 2 and narrow_attempt(node[2][0]) and fallback(node[2][1]), "iam=try_scope")
+        owned, rebuild = owned_traversal(node[2][0])
+        try:
+            known = self.value(owned, scope, depth)
+        except MissingTraversal:
+            return self.value(node[2][1], scope, depth)
+        return self.value(rebuild(("literal", known)), scope, depth)
 
     def container(self, node: Expr, scope: Node, depth: int) -> Any:
         if node[0] == "object":
@@ -278,13 +296,13 @@ class Evaluator:
             require(type(result) is bool, "iam=null_comparison")
             return result if node[1] == "==" else not result
         operator, left = node[1], self.value(node[2], scope, depth)
-        if operator == "||":
+        if operator in {"||", "&&"}:
             require(type(left) is bool, "iam=boolean")
-            if left:
-                return True
+            if left is (operator == "||"):
+                return left
         right = self.value(node[3], scope, depth)
         require(not pending(left) and not pending(right), "iam=condition_unknown")
-        if operator == "||":
+        if operator in {"||", "&&"}:
             require(type(right) is bool, "iam=boolean")
             return right
         if operator == "==":
@@ -324,9 +342,44 @@ class Evaluator:
         return result
 
 
+def narrow_traversal(node: Expr) -> bool:
+    path = node[1] if node[0] == "ref" else ()
+    return (len(path) >= 2 and path[0] in {"var", "local"}
+            and all(type(part) is str and part != "*" or type(part) is tuple and part[0] == "key" for part in path[1:]))
+
+
+def constant(node: Expr) -> bool:
+    return node[0] == "literal" or node[0] == "template" and all(type(part) is str for part in node[1])
+
+
+def narrow_attempt(node: Expr) -> bool:
+    if node[0:2] == ("call", "flatten") and len(node[2]) == 1:
+        return node[2][0][0] == "for" and narrow_traversal(node[2][0][2])
+    if node[0] == "binary" and node[1] in {"==", "!="}:
+        return narrow_traversal(node[2]) and constant(node[3]) or constant(node[2]) and narrow_traversal(node[3])
+    return narrow_traversal(node) or node[0] == "for" and narrow_traversal(node[2])
+
+
+def owned_traversal(node: Expr) -> tuple[Expr, Callable[[Expr], Expr]]:
+    """Returns: a travessia do próprio try e a reconstrução da tentativa com o valor já resolvido."""
+    if node[0] == "call":
+        inner, rebuild = owned_traversal(node[2][0])
+        return inner, lambda known: (node[0], node[1], (rebuild(known),))
+    if node[0] == "for":
+        return node[2], lambda known: node[:2] + (known,) + node[3:]
+    if node[0] == "binary":
+        side = 2 if narrow_traversal(node[2]) else 3
+        return node[side], lambda known: node[:side] + (known,) + node[side + 1:]
+    return node, lambda known: known
+
+
+def fallback(node: Expr) -> bool:
+    return constant(node) or node in {("list", ()), ("object", ())}
+
+
 def function(name: str, args: list[Any]) -> Any:
-    arity = {"jsonencode": 1, "trimsuffix": 2, "sort": 1, "length": 1, "one": 1,
-             "replace": 3, "toset": 1, "split": 2, "reverse": 1, "element": 2, "keys": 1}
+    arity = {"jsonencode": 1, "trimsuffix": 2, "sort": 1, "length": 1, "one": 1, "trimprefix": 2, "urlencode": 1,
+             "replace": 3, "toset": 1, "split": 2, "reverse": 1, "element": 2, "keys": 1, "flatten": 1}
     require(name in FUNCTIONS and (name not in arity or len(args) == arity[name]), "iam=arity")
     if name == "length":
         require(type(args[0]) in (dict, list, str), "iam=length_type")
@@ -335,9 +388,16 @@ def function(name: str, args: list[Any]) -> Any:
         return Pending(name)
     if name == "jsonencode":
         return canonical_bytes(args[0], 65536).decode().rstrip("\n")
-    if name == "trimsuffix":
-        require(all(type(item) is str for item in args), "iam=trimsuffix_type")
-        return args[0].removesuffix(args[1])
+    if name in {"trimsuffix", "trimprefix"}:
+        require(all(type(item) is str for item in args), f"iam={name}_type")
+        return args[0].removesuffix(args[1]) if name == "trimsuffix" else args[0].removeprefix(args[1])
+    if name == "urlencode":
+        require(type(args[0]) is str and args[0].isascii(), "iam=urlencode_type")
+        value = quote_plus(args[0], safe="")
+        require(len(value) <= 4096, "iam=string_length")
+        return value
+    if name in {"merge", "flatten"}:
+        return structure_function(name, args)
     if name in {"format", "replace", "toset", "split", "reverse", "element", "keys"}:
         return bootstrap_function(name, args)
     return collection_function(name, args)
@@ -376,6 +436,22 @@ def bootstrap_function(name: str, args: list[Any]) -> Any:
         return list(reversed(args[0]))
     require(all(type(item) is str for item in args[0]), "iam=set_type")
     return sorted(set(args[0]))
+
+
+def structure_function(name: str, args: list[Any]) -> Any:
+    if name == "merge":
+        require(all(type(item) is dict for item in args), "iam=merge_type")
+        result: Any = {key: value for item in args for key, value in item.items()}
+    else:
+        require(type(args[0]) is list, "iam=flatten_type")
+        result = flattened(args[0], 0)
+    require(len(result) <= 64, "iam=collection_size")
+    return result
+
+
+def flattened(values: list[Any], depth: int) -> list[Any]:
+    require(depth <= 8 and len(values) <= 64, "iam=flatten_depth")
+    return [leaf for item in values for leaf in (flattened(item, depth + 1) if type(item) is list else [item])]
 
 
 def collection_function(name: str, args: list[Any]) -> Any:

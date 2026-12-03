@@ -6,6 +6,7 @@ No credentials, network, caller commands or lifecycle side effects in this modul
 import base64
 import hashlib
 import json
+import posixpath
 import time
 import re
 
@@ -1620,6 +1621,85 @@ COMPUTED_OUTPUTS = {
     "aws_cloudwatch_event_rule": {"arn"},
     "aws_cloudwatch_metric_alarm": {"arn"},
 }
+# Pinned AWS6.54.0 schema optional+computed attributes plus the computed blocks its native plan leaves unknown
+# at create. Proof sha256 c445fd53bf26e75f37cb54c00a0e1e6891b6f554e62c4ba5a33008632fd6c24e.
+CREATE_DEFAULTS = {
+    "aws_sfn_state_machine": {"name", "name_prefix", "region", "encryption_configuration", "logging_configuration",
+                              "tracing_configuration"},
+    "aws_scheduler_schedule": {"action_after_completion", "group_name", "name", "name_prefix", "region"},
+    "aws_scheduler_schedule_group": {"name", "name_prefix", "region"},
+    "aws_iam_role": {"managed_policy_arns", "name", "name_prefix", "inline_policy"},
+    "aws_iam_role_policy": {"name", "name_prefix"},
+    "aws_cloudwatch_event_rule": {"name", "name_prefix", "region"},
+    "aws_cloudwatch_metric_alarm": {"evaluate_low_sample_count_percentiles", "region"},
+}
+
+
+def _configured(plan, row):
+    module = plan.get("configuration", {}).get("root_module", {})
+    for name in row.get("module_address", "").split(".")[1::2]:
+        module = module.get("module_calls", {}).get(name, {}).get("module", {})
+    rows = [item for item in module.get("resources", []) if item.get("address") == row["type"] + "." + row.get("name", "")]
+    c.require(len(rows) == 1 and type(rows[0].get("expressions")) is dict, "configured create resource")
+    return set(rows[0]["expressions"])
+
+
+# A dynamic block never reaches configuration.expressions, so an unknown nested block is a default only when the
+# authenticated source declares no attribute, static block or dynamic block of that name on the resource.
+CREATE_DEFAULT_BLOCKS = {
+    "aws_iam_role": {"inline_policy"},
+    "aws_sfn_state_machine": {"encryption_configuration", "logging_configuration", "tracing_configuration"},
+}
+SOURCE_ROOT = "infra/opentofu/env/prod"
+
+
+def _source_directory(sources, plan, row):
+    from tools.cnesdata_delivery.iam_expression import attributes, source_blocks
+    if not row.get("module_address"):
+        return SOURCE_ROOT
+    name = row["module_address"].removeprefix("module.")
+    calls = plan.get("configuration", {}).get("root_module", {}).get("module_calls", {})
+    c.require(re.fullmatch(r"[a-z0-9_]+", name) is not None and name in calls, "create source module")
+    header = f'module "{name}"'.encode()
+    declared = [attributes(body).get("source") for path, raw in sorted(sources.items())
+                if path.rsplit("/", 1)[0] == SOURCE_ROOT and header in raw
+                for kind, label, body in source_blocks(raw) if kind == "module" and label == name]
+    c.require(declared == [json.dumps(calls[name].get("source"))], "create source module")
+    directory = posixpath.normpath(SOURCE_ROOT + "/" + calls[name]["source"])
+    c.require(re.fullmatch(r"infra/opentofu/modules/[a-z0-9-]+", directory) is not None, "create source module")
+    return directory
+
+
+def _source_declared(sources, plan, row):
+    from tools.cnesdata_delivery.iam_expression import TOKEN, source_blocks
+    directory, label = _source_directory(sources, plan, row), row["type"] + "." + row["name"]
+    header = f'resource "{row["type"]}" "{row["name"]}"'.encode()
+    bodies = [body for path, raw in sorted(sources.items()) if path.rsplit("/", 1)[0] == directory and header in raw
+              for kind, name, body in source_blocks(raw) if kind == "resource" and name == label]
+    c.require(len(bodies) == 1, "create source resource")
+    tokens = [match[0] for match in TOKEN.finditer(bodies[0])
+              if not match[0].isspace() and not match[0].startswith(("#", "//", "/*"))]
+    names, depth = set(), 0
+    for index, token in enumerate(tokens):
+        following = tokens[index + 1:index + 3]
+        if depth == 0 and token == "dynamic" and len(following) == 2 and following[1] == "{":
+            names.add(json.loads(following[0]) if following[0].startswith('"') else following[0])
+        elif depth == 0 and following[:1] in (["{"], ["="]) and re.fullmatch(r"[A-Za-z_][\w-]*", token):
+            names.add(token)
+        depth += (token == "{") - (token == "}")
+    return names
+
+
+def create_unknowns_admitted(plan, row, computed, sources=None):
+    """Args: plan, create row, computed keys, authenticated sources. Returns: whether other unknowns are defaults."""
+    unknown = {key: value for key, value in row["change"].get("after_unknown", {}).items()
+               if key not in computed and has_unknown(value)}
+    if not all(value is True and key in CREATE_DEFAULTS.get(row["type"], set()) for key, value in unknown.items()):
+        return False
+    blocks = set(unknown) & CREATE_DEFAULT_BLOCKS.get(row["type"], set())
+    if blocks and (sources is None or blocks & _source_declared(sources, plan, row)):
+        return False
+    return not unknown or not set(unknown) & _configured(plan, row)
 
 
 def scheduler_closure(mode):
@@ -1681,7 +1761,7 @@ def _mode_inventory(plan):
     return rows
 
 
-def _mode_row(row, before, stage):
+def _mode_row(plan, row, before, stage, sources=None):
     change = row["change"]
     c.require(not row.get("importing") and not change.get("importing"), "mode no import")
     c.require(row["mode"] == "managed", "mode managed inventory")
@@ -1698,11 +1778,14 @@ def _mode_row(row, before, stage):
         c.require(change["actions"] == ["update"] and type(change["before"]) is dict, "mode established update only")
     c.require(type(change["after"]) is dict, "mode exact resource kind")
     computed = COMPUTED_OUTPUTS[kind] | {"id"}
+    if stage == "initial":
+        c.require(create_unknowns_admitted(plan, row, computed | {"tags_all"}, sources), "mode unknown authority")
+        return
     c.require(not has_unknown({key: value for key, value in change.get("after_unknown", {}).items()
                                if key not in computed}), "mode unknown authority")
 
 
-def validate_mode_canary_delta(plan, before, *, stage):
+def validate_mode_canary_delta(plan, before, *, stage, sources=None):
     """Structural gate only; source/input/trust/output audit is also mandatory.
 
     Stage comes from the authenticated baseline, never a new caller wire field.
@@ -1714,7 +1797,7 @@ def validate_mode_canary_delta(plan, before, *, stage):
     c.require(set(before) <= set(rows), "mode exact eight-address inventory")
     for address, row in rows.items():
         if address in MODE_ADDRESSES:
-            _mode_row(row, before, stage)
+            _mode_row(plan, row, before, stage, sources)
             continue
         change = row["change"]
         c.require(not row.get("importing") and not change.get("importing"), "mode no import")
@@ -1831,7 +1914,7 @@ def admitted_delta(purpose, direction, mode):
         c.require(direction == "advance" and mode == "post-open", "maintenance after OPEN")
 
 
-def validate_delta(plan, approval):
+def validate_delta(plan, approval, sources=None):
     """Source-bound independent audit plus closed structural phase oracle.
 
     approval is authenticated evidence, not workflow input. Its complete change
@@ -1851,12 +1934,13 @@ def validate_delta(plan, approval):
     admitted_delta(purpose, direction, mode)
     if purpose == "application-prepare":
         if mode == "mode-canary":
-            validate_mode_canary_delta(plan, approval["before"], stage=mode_canary_stage(approval["before"]))
+            validate_mode_canary_delta(plan, approval["before"], stage=mode_canary_stage(approval["before"]),
+                                       sources=sources)
             return changes
         if mode == "operational":
             oracle, rows, stage = MODE_ADDRESSES, _mode_inventory(plan), mode_canary_stage(approval["before"])
             for address in sorted(MODE_ADDRESSES):
-                _mode_row(rows[address], approval["before"], stage)
+                _mode_row(plan, rows[address], approval["before"], stage, sources)
         roles = ("observer",) if mode == "observer-bootstrap" else ("normal", "recovery")
         for name in roles:
             for kind in ("aws_iam_role", "aws_iam_role_policy"):
@@ -1916,7 +2000,7 @@ def validate_delta(plan, approval):
         if actions == ["update"]:
             c.require(not has_unknown({k: v for k, v in unknown.items() if k not in computed}), "updated authority cannot be unknown")
         elif actions == ["create"]:
-            c.require(set(k for k, v in unknown.items() if has_unknown(v)) <= computed | {"id", "tags_all"},
+            c.require(create_unknowns_admitted(plan, row, computed | {"id", "tags_all"}, sources),
                       "unknown initial authority")
     return changes
 
