@@ -1365,7 +1365,7 @@ def plan_activation_carrier(*, governance, step, owner, window, terraform_raw, g
     reference = dict(selection["ext2_post_upload_receipt_v1"])
     t.validate_reference(reference)
     profile, storage = _activation_profile(governance, reference)
-    moment = datetime.fromtimestamp(now, timezone.utc)
+    moment = datetime.fromtimestamp(int(now), timezone.utc)
     authenticated = t.authenticate_reference(reference, github=github, governance=profile, current_invocation=None, now=moment)
     member = authenticated.receipt_reference
     deadline = c.utc(window["preparation_deadline"])
