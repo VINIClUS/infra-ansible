@@ -95,8 +95,12 @@ def _same_json(left, right):
         return False
 
 
-def _provider_normalized(kind, expected, actual):
-    """The AWS provider applies ECS task definitions with null modes as "" and re-serialized definitions."""
+def _provider_normalized(kind, expected, actual, created=False):
+    """The AWS provider applies ECS task definitions with null modes as "" and re-serialized definitions,
+    and creates IAM roles with a null description/permissions_boundary as ""."""
+    if kind == "aws_iam_role" and created and type(expected) is dict and type(actual) is dict:
+        return expected | {key: "" for key in ("description", "permissions_boundary")
+                           if key in expected and expected[key] is None and actual.get(key) == ""}
     if kind != "aws_ecs_task_definition" or type(expected) is not dict or type(actual) is not dict:
         return expected
     resolved = dict(expected)
@@ -147,7 +151,9 @@ def applied_state(plan, state):
             and set(observed) == {item["address"] for item in changes}, "saved-plan state resource set")
     for item in changes:
         change, actual = item["change"], observed[item["address"]]
-        match(_provider_normalized(item.get("type"), change["after"], actual), actual, change.get("after_unknown", False))
+        created = change.get("actions") == ["create"] and change.get("before") is None
+        match(_provider_normalized(item.get("type"), change["after"], actual, created), actual,
+              change.get("after_unknown", False))
     for name, change in plan.get("output_changes", {}).items():
         if change["after"] is None and not change.get("after_unknown"):
             require(name not in state.get("outputs", {}), "saved-plan removed output")
@@ -201,6 +207,32 @@ EMPTY = (None, [], {})
 
 def _json(value):
     return loads(value.encode()) if type(value) is str else value
+
+
+def _iam_one(value):
+    return value[0] if type(value) is list and len(value) == 1 else value
+
+
+def _iam_statement(item):
+    if type(item) is not dict:
+        return item
+    result = {key: _iam_one(value) if key in ("Action", "NotAction", "Resource", "NotResource") else value
+              for key, value in item.items()}
+    if type(item.get("Principal")) is dict:
+        result["Principal"] = {key: _iam_one(value) for key, value in item["Principal"].items()}
+    if type(item.get("Condition")) is dict:
+        result["Condition"] = {operator: {key: _iam_one(value) for key, value in keys.items()}
+                               if type(keys) is dict else keys for operator, keys in item["Condition"].items()}
+    return result
+
+
+def _iam_document(value):
+    """IAM returns single-element policy arrays as scalars; only IAM policy documents compare in that form."""
+    if type(value) is not dict or "Statement" not in value:
+        return value
+    statements = value["Statement"]
+    return value | {"Statement": [_iam_statement(item) for item in statements] if type(statements) is list
+                    else _iam_statement(statements)}
 
 
 def _tags(value):
@@ -360,7 +392,7 @@ def _encoded(encoding, value, observed):
     if encoding == "scheduler-target":
         return _scheduler_target(value, observed)
     if encoding == "json":
-        return _json(value), _json(observed)
+        return _iam_document(_json(value)), _iam_document(_json(observed))
     if encoding == "tags-kv":
         return {} if value is None else value, _tags(observed)
     if encoding == "json-set":
