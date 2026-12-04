@@ -109,15 +109,54 @@ def _provider_normalized(kind, expected, actual):
     return resolved
 
 
-def _create_zero_values(plan, item, expected, actual):
-    """At create, the AWS provider stores unconfigured optional, non-computed attributes as ""/{}/[]."""
-    from tools.cnesdata_delivery.lifecycle_contract import CREATE_ZERO_VALUES, _configured
-    if "create" not in item["change"].get("actions", ()) or type(expected) is not dict or type(actual) is not dict:
+def _is_zero(value, zero):
+    if type(zero) is int:
+        return type(value) in (int, Decimal) and value == 0
+    return type(value) is type(zero) and value == zero
+
+
+def _block_expressions(found, key, planned):
+    """Static block entries whose constants fit the planned item; a dynamic-only block is unconfigured."""
+    if found is None or key not in found:
+        return None if found is None else {}
+    entries = found[key]
+    if type(entries) is not list or not all(type(entry) is dict for entry in entries):
+        return None
+    merged = {}
+    for entry in entries:
+        if all(planned.get(name) is None or planned.get(name) == value["constant_value"]
+               for name, value in entry.items() if type(value) is dict and "constant_value" in value):
+            for name, value in entry.items():
+                merged[name] = merged.get(name, []) + value if type(value) is list else value
+    return merged
+
+
+def _zeroed(expected, actual, zero, expressions, path):
+    if type(expected) is not dict or type(actual) is not dict:
         return expected
-    zero = CREATE_ZERO_VALUES.get(item.get("type"), {})
-    keys = {key for key, value in zero.items() if key in expected and expected[key] is None
-            and type(actual.get(key)) is type(value) and actual[key] == value}
-    return expected | {key: type(zero[key])() for key in keys - _configured(plan, item)} if keys else expected
+    resolved = dict(expected)
+    for key, planned in expected.items():
+        name, observed = path + key, actual.get(key)
+        if planned is None and name in zero and _is_zero(observed, zero[name]):
+            found = expressions()
+            resolved[key] = observed if found is not None and key not in found else planned
+        elif (type(planned) is list and type(observed) is list and len(planned) == len(observed)
+              and any(other.startswith(name + ".") for other in zero)):
+            resolved[key] = [_zeroed(inner, seen, zero, lambda inner=inner, key=key: _block_expressions(
+                expressions(), key, inner), name + ".") for inner, seen in zip(planned, observed)]
+    return resolved
+
+
+def _create_zero_values(plan, item, expected, actual):
+    """At create, the AWS provider stores unconfigured optional, non-computed attributes as their schema zero."""
+    from tools.cnesdata_delivery.lifecycle_contract import CREATE_ZERO_VALUES, _configured_expressions
+    if "create" not in item["change"].get("actions", ()):
+        return expected
+    cache = []
+    def expressions():
+        cache[:] = cache or [_configured_expressions(plan, item)]
+        return cache[0]
+    return _zeroed(expected, actual, CREATE_ZERO_VALUES.get(item.get("type"), {}), expressions, "")
 
 
 def applied_state(plan, state):

@@ -279,3 +279,170 @@ def test_drift_aceita_a_policy_inline_identica_ao_get_role_policy():
 def test_drift_continua_recusando_o_que_nao_e_o_colapso_de_array_do_iam(planned, live):
     with pytest.raises(ValueError, match="saved-plan live functional drift"):
         drift(planned, live)
+
+
+def const(value):
+    return {"constant_value": value}
+
+
+def ref(name):
+    return {"references": [name]}
+
+
+def nested_case(kind, after, applied, expressions, actions=("create",)):
+    address = f"module.example.{kind}.example[0]"
+    before = None if actions == ("create",) else applied
+    plan = {"resource_changes": [change(address, after, {}, actions, before)],
+            "configuration": {"root_module": {"module_calls": {"example": {"module": {"resources": [
+                {"address": kind + ".example", "mode": "managed", "type": kind, "name": "example",
+                 "expressions": expressions}]}}}}}}
+    state = {"resources": [instance(address, applied)]}
+    return (contract.loads(json.dumps(plan).encode(), state=True),
+            contract.loads(json.dumps(state).encode(), state=True))
+
+
+ALARM_TOP = {"alarm_name": "example-lost-invocation", "alarm_description": "lost", "evaluation_periods": 1,
+             "threshold": 1, "comparison_operator": "GreaterThanOrEqualToThreshold",
+             "treat_missing_data": "notBreaching", "alarm_actions": []}
+ALARM_TOP_ZERO = {"period": 0, "datapoints_to_alarm": 0, "evaluation_interval": 0, "dimensions": {},
+                  "extended_statistic": "", "insufficient_data_actions": [], "metric_name": "", "namespace": "",
+                  "ok_actions": [], "statistic": "", "tags": {}, "threshold_metric_id": "", "unit": ""}
+QUERY_ZERO = {"account_id": "", "expression": "", "label": "", "period": 0, "return_data": False}
+
+
+def _metric(name, unit):
+    return [{"namespace": "AWS/Scheduler", "metric_name": name, "dimensions": {"ScheduleGroup": "example-audit"},
+             "period": 1800, "stat": "Sum", "unit": unit}]
+
+
+def lost_invocation(after_mutation=None, applied_mutation=None, actions=("create",)):
+    lost = {"id": "lost", "expression": "target_errors + dropped", "label": "lost invocations", "return_data": True,
+            "account_id": None, "period": None, "metric": []}
+    dynamic = [{"id": key, **{name: None for name in QUERY_ZERO}, "metric": _metric(name, None)}
+               for key, name in (("dropped", "InvocationDroppedCount"), ("target_errors", "TargetErrorCount"))]
+    after = ALARM_TOP | {key: None for key in ALARM_TOP_ZERO} | {"metric_query": [dynamic[0], lost, dynamic[1]]}
+    applied = copy.deepcopy(after) | ALARM_TOP_ZERO
+    applied["metric_query"][1] |= {"account_id": "", "period": 0}
+    for index in (0, 2):
+        applied["metric_query"][index] |= QUERY_ZERO
+        applied["metric_query"][index]["metric"][0]["unit"] = ""
+    for mutation, target in ((after_mutation, after), (applied_mutation, applied)):
+        if mutation:
+            mutation(target)
+    expressions = {key: const(value) for key, value in ALARM_TOP.items()} | {"metric_query": [
+        {"id": const("lost"), "expression": const("target_errors + dropped"), "label": const("lost invocations"),
+         "return_data": const(True)}]}
+    return nested_case("aws_cloudwatch_metric_alarm", after, applied, expressions, actions)
+
+
+@pytest.mark.parametrize("actions", CREATES, ids=["create", "delete-create", "create-delete"])
+def test_applied_state_aceita_zeros_do_metric_query_dinamico_e_numeros_zero_do_alarme_lost_invocation(actions):
+    contract.applied_state(*lost_invocation(actions=actions))
+
+
+def test_applied_state_aceita_volume_host_path_vazio_na_nova_revisao_da_task_definition():
+    after = {"family": "example-unit", "container_definitions": "[]", "volume": [{"name": "data", "host_path": None}]}
+    applied = copy.deepcopy(after)
+    applied["volume"][0]["host_path"] = ""
+    expressions = {"family": const("example-unit"), "container_definitions": const("[]"),
+                   "volume": [{"name": const("data")}]}
+    contract.applied_state(*nested_case("aws_ecs_task_definition", after, applied, expressions, ("delete", "create")))
+
+
+def sfn_case(applied_mutation=None):
+    after = {"name": "example-processor", "definition": "{}", "role_arn": "arn:aws:iam::111122223333:role/example-sfn",
+             "publish": None, "tags": None,
+             "logging_configuration": [{"level": "ALL", "include_execution_data": True, "log_destination": None}],
+             "tracing_configuration": [{"enabled": None}],
+             "encryption_configuration": [{"type": "AWS_OWNED_KEY", "kms_key_id": None,
+                                           "kms_data_key_reuse_period_seconds": None}]}
+    applied = copy.deepcopy(after) | {"publish": False, "tags": {}}
+    applied["logging_configuration"][0]["log_destination"] = ""
+    applied["tracing_configuration"][0]["enabled"] = False
+    applied["encryption_configuration"][0] |= {"kms_key_id": "", "kms_data_key_reuse_period_seconds": 0}
+    if applied_mutation:
+        applied_mutation(applied)
+    expressions = {"name": const("example-processor"), "definition": const("{}"), "role_arn": ref("aws_iam_role.sfn"),
+                   "logging_configuration": [{"level": const("ALL"), "include_execution_data": const(True)}],
+                   "tracing_configuration": [{}], "encryption_configuration": [{"type": const("AWS_OWNED_KEY")}]}
+    return nested_case("aws_sfn_state_machine", after, applied, expressions)
+
+
+def test_applied_state_aceita_zeros_de_encryption_logging_tracing_e_publish_da_state_machine():
+    contract.applied_state(*sfn_case())
+
+
+def test_applied_state_aceita_zeros_de_target_ecs_parameters_e_flexible_time_window_do_schedule():
+    ecs = {"task_definition_arn": "arn:aws:ecs:us-east-2:111122223333:task-definition/example-audit:3",
+           "launch_type": "FARGATE", "task_count": 1, "enable_ecs_managed_tags": False, "enable_execute_command": False,
+           "group": None, "platform_version": None, "propagate_tags": None, "reference_id": None,
+           "network_configuration": [{"assign_public_ip": True, "security_groups": ["sg-example"],
+                                      "subnets": ["subnet-example"]}]}
+    after = {"name": "example-audit", "group_name": "example-audit", "schedule_expression": "rate(30 minutes)",
+             "state": "ENABLED", "description": None, "end_date": None, "kms_key_arn": None,
+             "schedule_expression_timezone": None, "start_date": None,
+             "flexible_time_window": [{"mode": "OFF", "maximum_window_in_minutes": None}],
+             "target": [{"arn": "arn:aws:ecs:us-east-2:111122223333:cluster/example", "input": None,
+                         "role_arn": "arn:aws:iam::111122223333:role/example-run",
+                         "retry_policy": [{"maximum_retry_attempts": 0, "maximum_event_age_in_seconds": 900}],
+                         "ecs_parameters": [ecs]}]}
+    applied = copy.deepcopy(after) | {"description": "", "end_date": "", "kms_key_arn": "",
+                                      "schedule_expression_timezone": "", "start_date": ""}
+    applied["flexible_time_window"][0]["maximum_window_in_minutes"] = 0
+    applied["target"][0]["input"] = ""
+    applied["target"][0]["ecs_parameters"][0] |= {"group": "", "platform_version": "", "propagate_tags": "",
+                                                  "reference_id": ""}
+    expressions = {"name": const("example-audit"), "group_name": ref("aws_scheduler_schedule_group.mode"),
+                   "schedule_expression": const("rate(30 minutes)"), "state": const("ENABLED"),
+                   "flexible_time_window": [{"mode": const("OFF")}],
+                   "target": [{"arn": ref("var.cluster_arn"), "role_arn": ref("local.role_arns_by_mode"),
+                               "retry_policy": [{"maximum_retry_attempts": const(0),
+                                                 "maximum_event_age_in_seconds": const(900)}],
+                               "ecs_parameters": [{"task_definition_arn": ref("each.value.revision"),
+                                                   "launch_type": const("FARGATE"), "task_count": const(1),
+                                                   "enable_ecs_managed_tags": const(False),
+                                                   "enable_execute_command": const(False),
+                                                   "network_configuration": [{"assign_public_ip": const(True),
+                                                                              "security_groups": ref("var.sg"),
+                                                                              "subnets": ref("var.subnets")}]}]}]}
+    contract.applied_state(*nested_case("aws_scheduler_schedule", after, applied, expressions))
+
+
+def _query(index, **values):
+    return lambda target: target["metric_query"][index].update(values)
+
+
+@pytest.mark.parametrize("arguments", [
+    {"after_mutation": _query(1, expression=None), "applied_mutation": _query(1, expression="")},
+    {"after_mutation": _query(0, inexistente=None), "applied_mutation": _query(0, inexistente="")},
+    {"applied_mutation": _query(0, label="x")},
+    {"applied_mutation": _query(0, period=60)},
+    {"applied_mutation": _query(0, period="0")},
+    {"applied_mutation": _query(0, return_data=0)},
+    {"applied_mutation": _query(0, account_id=False)},
+    {"applied_mutation": lambda target: target["metric_query"][0]["metric"][0].update(unit="Count")},
+    {"applied_mutation": lambda target: target.update(datapoints_to_alarm=1)},
+    {"applied_mutation": lambda target: target.update(evaluation_interval=False)},
+    {"actions": ("update",)},
+], ids=["aninhado-configurado-nulo", "aninhado-fora-do-schema", "aninhado-nao-zero", "numero-nao-zero",
+        "numero-como-string", "bool-como-numero", "string-como-bool", "metric-unit-nao-vazio",
+        "numero-topo-nao-zero", "numero-topo-como-bool", "aninhado-no-update"])
+def test_applied_state_continua_recusando_o_que_nao_e_zero_do_schema_nos_blocos_aninhados(arguments):
+    with pytest.raises(ValueError, match="saved-plan known value changed"):
+        contract.applied_state(*lost_invocation(**arguments))
+
+
+def test_applied_state_recusa_atributo_aninhado_computado_mesmo_com_zero():
+    after = {"family": "example-unit", "container_definitions": "[]",
+             "volume": [{"name": "data", "host_path": None, "configure_at_launch": None}]}
+    applied = copy.deepcopy(after)
+    applied["volume"][0] |= {"host_path": "", "configure_at_launch": False}
+    expressions = {"family": const("example-unit"), "container_definitions": const("[]"),
+                   "volume": [{"name": const("data")}]}
+    with pytest.raises(ValueError, match="saved-plan known value changed"):
+        contract.applied_state(*nested_case("aws_ecs_task_definition", after, applied, expressions))
+
+
+def test_applied_state_recusa_zero_aninhado_quando_o_bloco_estatico_configura_o_atributo():
+    with pytest.raises(ValueError, match="saved-plan known value changed"):
+        contract.applied_state(*sfn_case(lambda applied: applied["logging_configuration"][0].update(level="")))
