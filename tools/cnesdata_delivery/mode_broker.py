@@ -1911,7 +1911,7 @@ def mode_effect_capability(*, journal, keeper, context):
                      "operation_session": context.operation_session, "clock": context.clock}
         session, wait = (assume_unit_start_sessions(**arguments) if unit is not None
                          else (assume_mode_session(**arguments), None))
-        broker = ModeBroker(context.aws, context.governance, journal, session,
+        broker = ModeBroker(session.evidence, context.governance, journal, session,
                             prepared_sha256=c.sha(context.prepared["fence-prepared.json"]),
                             credential_limit=context.credential_limit, clock=context.clock, reads=reads, wait=wait,
                             unit=unit)

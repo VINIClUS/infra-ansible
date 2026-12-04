@@ -2023,15 +2023,18 @@ def _fence_operation_iam(governance, authority, journal, role, clock):
     inline = c.loads(session_policy.application_request(governance, owner["source_sha"], owner["run_id"], owner["run_attempt"],
         operation, application_purpose="promotion", delegations=("fence_operator",),
         sessions={"fence_operator": role["session_name"]})["Policy"].encode())
-    evidence = "arn:aws:s3:::" + governance["evidence_bucket"] + "/" + lr.closed_ready_evidence_keys(governance,
-        owner=owner, caller=journal._identity, checkpoint_sha256=journal._request["checkpoint_sha256"],
-        sequence=0, operation=operation)["intent"]
+    key, foreign = (lr.closed_ready_evidence_keys(governance, owner=owner | {"run_id": run_id}, caller=journal._identity,
+        checkpoint_sha256=journal._request["checkpoint_sha256"], sequence=0, operation=operation)["intent"]
+        for run_id in (owner["run_id"], owner["run_id"] + 1))
+    bucket = "arn:aws:s3:::" + governance["evidence_bucket"]
+    evidence = bucket + "/" + key
     named = {"sts:RoleSessionName": role["session_name"]}
     decisions = ((role["role_arn"], "sts:AssumeRole", named, True),
                  (role["role_arn"], "sts:AssumeRole", {"sts:RoleSessionName": role["session_name"] + "-foreign"}, False),
                  (governance["application_delegations"]["normal"], "sts:AssumeRole", named, False),
                  ("arn:aws:s3:::" + governance["state_bucket"] + "/" + KEY, "s3:PutObject", {}, False),
-                 (evidence.replace(f"/{operation}/", "/keeper/"), "s3:PutObject", {}, False), (evidence, "s3:PutObject", {}, True))
+                 (evidence.replace(f"/{operation}/", "/keeper/"), "s3:PutObject", {}, False), (evidence, "s3:PutObject", {}, True),
+                 (bucket, "s3:ListBucket", {"s3:prefix": key}, True), (bucket, "s3:ListBucket", {"s3:prefix": foreign}, False))
     identity = session_owner.application_identity_document(governance, authority.application_fragment)
     c.require(all(effective_iam(identity, [session_owner.operation_authority(authority).pin["document"], inline], action, resource,
                                 {"aws:CurrentTime": c.utc(clock())} | context) is expected

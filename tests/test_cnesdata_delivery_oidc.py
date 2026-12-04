@@ -848,7 +848,7 @@ DEFAULT_DOCUMENT_SHA256 = {
         "aws_iam_policy.application_session[0]": "ba15d380c9aad4fa7894797da53089d206f761f719a7140000bfb1bd3b99ea78",
         'aws_iam_policy.delivery_session["deploy"]': "c8d9d0a6c4181dfb1ad7c1f652be74bbc0f085b9cfbfb41c0a2bbb2436391fb4",
         'aws_iam_policy.delivery_session["plan"]': "eeb6af9834643b16646098c769763ca8aa7751fb3ab320f65103cd649450b872",
-        "aws_iam_role_policy.application[0]": "eb1f31a50053293805c86d1b30e04fb7ccd33dac03fba308ef17884d2a97e563",
+        "aws_iam_role_policy.application[0]": "6d3d444c88531a34cb0e57c3f60528159d03cef40aeb380c47e13edeef804e65",
         'aws_iam_role_policy.delivery["deploy"]': "cfeca27853eace4064199347a96946de00d80bfe54cfc0ace452880eaf0f12de",
         'aws_iam_role_policy.delivery["plan"]': "7d4c929bd45b55ea5f31454cd3fe50b95198aa98ababdeea4bd5e096f401e056",
     },
