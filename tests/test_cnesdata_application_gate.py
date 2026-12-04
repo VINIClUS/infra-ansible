@@ -2531,7 +2531,7 @@ def test_close_drain_capability_evaluates_the_inline_the_factory_sends(monkeypat
     (restriction,) = world.minted.values()
     inline = c.canonical(c.loads(restriction["Policy"].encode()))
     before_exchange = [sessions for minted, sessions in seen if minted == 0 and len(sessions) == 2]
-    assert len(before_exchange) == 6 and all(c.canonical(sessions[1]) == inline for sessions in before_exchange)
+    assert len(before_exchange) == 8 and all(c.canonical(sessions[1]) == inline for sessions in before_exchange)
 
 
 @pytest.mark.parametrize("window_change", [{}, {"sequence": 0, "checkpoint_sha256": "a" * 64}])
@@ -4503,6 +4503,8 @@ def _fence_prepare_package_case(monkeypatch, mutation=None, windows=MINIMUM_WIND
     coordination = {"Version": "2012-10-17", "Statement": [
         {"Effect": "Allow", "Action": "sts:AssumeRole", "Resource": fence_arn},
         {"Effect": "Allow", "Action": "s3:PutObject", "Resource": lifecycle + ("*" if mutation != "evaluation" else "keeper/*")},
+        {"Effect": "Allow", "Action": "s3:ListBucket", "Resource": "arn:aws:s3:::synthetic-evidence",
+         "Condition": {"StringLike": {"s3:prefix": "cnesdata/prod/evidence/lifecycle/*"}}},
         {"Effect": "Allow", "Action": "sts:AssumeRole", "Resource": mode_arns}]}
     managed = {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "iam:GetRole", "Resource": "*"}]}
     fragment["policy_sha256"] = _terraform_document_digest(coordination)
