@@ -9,7 +9,7 @@ from tools.cnesdata_delivery import contract as c
 ACCOUNT, SOURCE, RUN, ATTEMPT = "111122223333", "d" * 40, 10, 1
 BUCKET, PREFIX = "synthetic-evidence", "cnesdata/prod/evidence/"
 BUCKET_ARN = "arn:aws:s3:::" + BUCKET
-OWN = PREFIX + f"lifecycle/{SOURCE}/{RUN}/{ATTEMPT}/*"
+OWN = PREFIX + f"lifecycle/*/{RUN}/{ATTEMPT}/*"
 NAMES = {"observer": "sp-i-" + "a" * 40, "normal": "sp-publish-" + "a" * 40, "fence_operator": "promotion-fence-r1"}
 CASES = {"keeper": ("keeper", ()), "closed-ready": ("closed-ready", ()),
          "publish-static": ("publish-static", ("normal", "observer")), "close-drain": ("close-drain", ("fence_operator",))}
@@ -141,3 +141,126 @@ def test_sessao_de_operacao_do_fence_exige_listagem_so_do_proprio_run(monkeypatc
         return
     with pytest.raises(ValueError, match="^close-drain operation session effective IAM$"):
         check()
+
+
+def _writer_rows():
+    from tools.cnesdata_delivery import application_gate as ag, lifecycle_contract as lc, mode_broker as mb
+    from tools.cnesdata_delivery.session_policy import PLAN_INPUTS_MEMBER, PLAN_INPUTS_PREFIX
+    sdk = "sdk-" + "e" * 40 + "-intent.json"
+    rows = [("keeper", "keeper", "checkpoint.json"), ("terminal", "keeper", "terminal.json"),
+            (PLAN_INPUTS_PREFIX + "operational", "keeper", PLAN_INPUTS_MEMBER)]
+    rows += [(step, "fence", sdk) for step in sorted(lc.FENCE_SDK_OPERATIONS)]
+    rows += [(step, "static", sdk) for step in ag.STATIC_OPERATIONS]
+    rows += [(step, "mode", sdk) for step in mb.MODE_EFFECTS]
+    return rows + [(step, "readbacks", sdk) for step in sorted(lc.MODE_READBACK_OPERATIONS.values())]
+
+
+WRITER_ROWS = _writer_rows()
+
+
+def _writer_sessions(kind, step):
+    from tools.cnesdata_delivery import lifecycle_contract as lc
+    if kind == "fence":
+        return {"fence_operator": NAMES["fence_operator"]}
+    if kind == "static":
+        names = {"observer": NAMES["observer"], "normal": NAMES["normal"], "recovery": "sp-rollback-" + "a" * 40}
+        return {alias: names[alias] for alias in ("observer", "normal", "recovery")
+                if alias in lc.STATIC_SESSION_OPERATIONS[step]}
+    code, alias = lc.MODE_SESSION_OPERATIONS[step][:2]
+    return {alias: "mc-" + code + "-" + "a" * 40}
+
+
+class _Stop(Exception):
+    pass
+
+
+def _recorder(seen):
+    def record(aws, *args, **kwargs):
+        seen.append(aws)
+        raise _Stop
+    return record
+
+
+def _broker_clients(monkeypatch):
+    from types import SimpleNamespace
+    from tools.cnesdata_delivery import application_gate as ag
+    from tools.cnesdata_delivery import lifecycle_contract as lc
+    from tools.cnesdata_delivery import mode_broker as mb
+    seen, effect = [], SimpleNamespace(evidence="operation")
+    owner = {key: key for key in [*lc.OWNER_FIELDS, "owner_sha256"]}
+    monkeypatch.setattr(lc, "owner_binding", lambda record: owner)
+    stubs = {"mode_prepared_authority": lambda *_, **__: SimpleNamespace(scope={"resources": {}}),
+             "_start_reads": lambda keeper, operation: None, "unit_start_plan": lambda *_, **__: "plan",
+             "assume_mode_session": lambda **_: effect,
+             "assume_unit_start_sessions": lambda **_: (effect, SimpleNamespace(evidence="wait")),
+             "ModeBroker": _recorder(seen)}
+    for name, value in stubs.items():
+        monkeypatch.setattr(mb, name, value)
+    context = ag.ModeContext({}, None, {"fence-prepared.json": b"{}"}, 0, None, lambda: 0, "keeper", "a", None)
+    keeper = object.__new__(ag.Keeper)
+    keeper.lease, keeper.attach = SimpleNamespace(check=lambda: {"lifecycle": None}), lambda _: None
+    for operation in mb.MODE_EFFECTS:
+        journal = object.__new__(ag.AdapterJournal)
+        journal._request = {"operation": operation, "activation_sha256": "a", "owner": owner}
+        with pytest.raises(_Stop):
+            mb.mode_effect_capability(journal=journal, keeper=keeper, context=context)
+    assert len(seen) == len(mb.MODE_EFFECTS)
+    return set(seen)
+
+
+def _mode_ledger_writer(monkeypatch):
+    from types import SimpleNamespace
+    from tools.cnesdata_delivery import mode_broker as mb
+    broker_type = mb.ModeBroker
+    (writer,) = _broker_clients(monkeypatch)
+    seen = []
+    monkeypatch.setattr(mb, "ModeEvidence", _recorder(seen))
+    broker = object.__new__(broker_type)
+    broker.aws, broker.governance, broker.journal = writer, {}, None
+    broker.session = SimpleNamespace(evidence=writer, commitment="0" * 64)
+    broker.prepared_sha256, broker.evidence, broker._call_scope = "0" * 64, [], dict
+    for session in (None, SimpleNamespace(evidence="reads", commitment="1" * 64)):
+        with pytest.raises(_Stop):
+            broker._native_call(b"{}", "dynamodb", "get_item", {}, session=session)
+    assert seen == [writer, writer]
+    return writer
+
+
+@pytest.fixture(scope="module")
+def rendered(native):  # noqa: F811
+    resources, _ = render(native, application_values(), "x17-writer-coverage")
+    return (json.loads(resources["aws_iam_role_policy.application[0]"]["policy"]),
+            {"keeper": json.loads(resources["aws_iam_policy.application_session[0]"]["policy"]),
+             "operation": json.loads(resources["aws_iam_policy.application_ops_session[0]"]["policy"])})
+
+
+@pytest.mark.parametrize("step,kind,member", WRITER_ROWS, ids=[kind + ":" + step for step, kind, _ in WRITER_ROWS])
+def test_cada_namespace_de_evidencia_e_gravavel_listavel_e_cifravel_pela_sessao_que_o_grava(rendered, monkeypatch, step,
+                                                                                            kind, member):
+    from tools.cnesdata_delivery import lifecycle_runtime as lr
+    from tools.cnesdata_delivery.iam_boundary import effective_iam
+    from tools.cnesdata_delivery.session_policy import application_request
+    identity, managed = rendered
+    gov = governance()
+    writer = {"keeper": "keeper", "readbacks": "keeper", "fence": "operation", "static": "operation"}.get(kind)
+    writer = writer or _mode_ledger_writer(monkeypatch)
+    sessions = _writer_sessions(kind, step) if writer == "operation" else {}
+    request = application_request(gov, SOURCE, RUN, ATTEMPT, step if writer == "operation" else "keeper",
+                                  application_purpose="promotion", delegations=tuple(sessions), sessions=sessions)
+    documents = [managed[writer], json.loads(request["Policy"])]
+
+    def key(run):
+        return lr.namespace(gov, {"source_sha": SOURCE, "step": step}, {"id": run, "run_attempt": ATTEMPT}) + member
+
+    def allowed(action, resource, context):
+        return effective_iam(identity, documents, action, resource, context)
+    own, other_run = key(RUN), key(RUN + 1)
+    via = {"kms:ViaService": "s3.us-east-2.amazonaws.com", "kms:EncryptionContext:aws:s3:arn": BUCKET_ARN + "/" + own}
+    assert allowed("s3:PutObject", BUCKET_ARN + "/" + own, {}), (writer, "put")
+    assert allowed("s3:GetObject", BUCKET_ARN + "/" + own, {}), (writer, "get")
+    assert allowed("s3:ListBucket", BUCKET_ARN, {"s3:prefix": own}), (writer, "list")
+    assert allowed("kms:GenerateDataKey", gov["evidence_kms_key_arn"], via), (writer, "kms")
+    assert other_run.startswith(PREFIX + "lifecycle/" + SOURCE + "/")
+    assert not allowed("s3:PutObject", BUCKET_ARN + "/" + other_run, {})
+    assert not allowed("s3:ListBucket", BUCKET_ARN, {"s3:prefix": other_run})
+    assert not allowed("s3:ListBucket", BUCKET_ARN, {})

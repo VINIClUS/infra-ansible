@@ -385,6 +385,9 @@ admits the eight promotion mode operations of `MODE_SESSION_OPERATIONS`: `unit-s
   three mode observes. A mode effect under another role is refused with
   `operation session delegation`.
 - The readiness-drill operations (`drill-*`) stay refused with `operation session operation`.
+- Evidence writers (X17). A mode effect writes its SDK ledger `<run>/<operation>/sdk-*` through its own
+  operation session, and ModeReadback writes `<run>/<mode>-readbacks/sdk-*` through the keeper session,
+  whose policy adds one bounded PutObject resource, `<run>/*-readbacks/*`, for the three modes.
 
 Plan inputs (P40, #115). The keeper publishes each plan's `inputs.json` as a private payload
 with a public index. The changes are:

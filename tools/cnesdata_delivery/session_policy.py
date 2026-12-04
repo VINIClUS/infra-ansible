@@ -552,13 +552,13 @@ def application_request(governance, source, run_id, attempt, step, *, applicatio
                         "fence_operator": r"promotion-fence-[A-Za-z0-9][A-Za-z0-9_.-]{0,31}"}
             c.require(re.fullmatch(patterns[alias], name), "nominal exact original session")
     bucket = "arn:aws:s3:::" + governance["evidence_bucket"]
-    listed = _prefix(governance) + f"lifecycle/{source}/{run_id}/{attempt}/"
-    run = bucket + "/" + listed
+    run = bucket + "/" + _prefix(governance) + f"lifecycle/{source}/{run_id}/{attempt}/"
+    listed = _prefix(governance) + f"lifecycle/*/{run_id}/{attempt}/*"
     own = [run + name + "/*" for name in (("keeper", "terminal") if keeper else (step,))]
-    own += [run + PLAN_INPUTS_PREFIX + "*/" + PLAN_INPUTS_MEMBER] if keeper else []
+    own += [run + PLAN_INPUTS_PREFIX + "*/" + PLAN_INPUTS_MEMBER, run + "*-readbacks/*"] if keeper else []
     statements = [
         {"Effect": "Allow", "Action": "s3:GetObject", "Resource": run + "*"},
-        {"Effect": "Allow", "Action": "s3:ListBucket", "Resource": bucket, "Condition": {"StringLike": {"s3:prefix": listed + "*"}}},
+        {"Effect": "Allow", "Action": "s3:ListBucket", "Resource": bucket, "Condition": {"StringLike": {"s3:prefix": listed}}},
         {"Effect": "Allow", "Action": "s3:PutObject", "Resource": own},
         {"Effect": "Allow", "Action": ["kms:Decrypt", "kms:Encrypt", "kms:GenerateDataKey"],
          "Resource": governance["evidence_kms_key_arn"], "Condition": {"StringLike": {"kms:EncryptionContext:aws:s3:arn": run + "*"},

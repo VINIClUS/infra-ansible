@@ -27,10 +27,10 @@ def _puts(request):
 WILDCARD = RUN_ARN + "plan-inputs-*/inputs.json"
 
 
-def test_keeper_escreve_apenas_keeper_terminal_e_um_recurso_limitado_de_plan_inputs():
+def test_keeper_escreve_apenas_keeper_terminal_plan_inputs_e_readbacks_limitados():
     from tools.cnesdata_delivery.session_policy import application_request
     request = application_request(_governance(), SOURCE, RUN, ATTEMPT, "keeper", application_purpose="promotion")
-    assert _puts(request) == [RUN_ARN + "keeper/*", RUN_ARN + "terminal/*", WILDCARD]
+    assert _puts(request) == [RUN_ARN + "keeper/*", RUN_ARN + "terminal/*", WILDCARD, RUN_ARN + "*-readbacks/*"]
 
 
 def test_recurso_de_plan_inputs_nao_e_alargado_nem_perde_o_membro():

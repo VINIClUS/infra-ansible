@@ -130,7 +130,7 @@ def _run(effect, operation, change=None):
     def invoke(*, journal, timeout):
         broker = journal._broker
         admitted.append((broker.aws, broker.session.client, getattr(broker.reads, "client", None),
-                         getattr(broker.wait, "client", None)))
+                         getattr(broker.wait, "client", None), broker.session.evidence))
         raise _Stop()
     with pytest.raises(_Stop):
         ag.run_mode_operation(effect.world.keeper, operation, inputs=dict(INPUTS[operation]),
@@ -144,14 +144,14 @@ def test_capability_de_seed_e_start_cunha_a_sessao_mc_e_admite_o_mode_broker_com
                                                                                                     operation):
     start = operation.endswith("-start")
     effect = _effect(monkeypatch, operation, read=start)
-    broker, (aws, client, reads, wait) = _run(effect, operation)
+    broker, (aws, client, reads, wait, evidence) = _run(effect, operation)
     code, alias = lc.MODE_SESSION_OPERATIONS[operation][:2]
     assert type(broker) is mb.ModeBroker and broker.journal._broker is broker and broker in effect.world.keeper._contexts
     assert (broker.session.code, broker.session.alias) == (code, alias)
     assert broker.session.request_binding == c.sha(c.canonical(broker.journal._request))
     assert broker.reads is (effect.readback.session if start else None) and broker.wait is None and broker.unit is None
     assert broker.prepared_sha256 == c.sha(PREPARED) and broker.credential_limit == effect.args["credential_limit"]
-    assert aws is effect.context.aws and client is not None and (reads is not None) is start and wait is None
+    assert aws is evidence is not effect.context.aws and client is not None and (reads is not None) is start and wait is None
     assert [call[:2] for call in effect.calls] == [("sts", "assume_role")]
     (prepared, kwargs), = effect.authorities
     assert prepared is effect.context.prepared and kwargs == {
@@ -194,7 +194,7 @@ def _plan(effect, order):
 def test_unit_start_planeja_antes_de_cunhar_ux_e_uw_e_entrega_o_plano_ao_broker(monkeypatch):
     effect, order = _effect(monkeypatch, "unit-start"), []
     monkeypatch.setattr(mb, "unit_start_plan", _plan(effect, order))
-    broker, (_, client, reads, wait) = _run(effect, "unit-start")
+    broker, (_, client, reads, wait, _) = _run(effect, "unit-start")
     assert order == [("plan", 0, True, "unit-start", True, True)]
     assert (broker.session.code, broker.wait.code) == ("ux", "uw") and broker.wait.alias == broker.session.alias
     assert broker.unit.locator.owner_sha256 == effect.owner["owner_sha256"] and broker.reads is effect.readback.session
