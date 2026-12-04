@@ -95,12 +95,8 @@ def _same_json(left, right):
         return False
 
 
-def _provider_normalized(kind, expected, actual, created=False):
-    """The AWS provider applies ECS task definitions with null modes as "" and re-serialized definitions,
-    and creates IAM roles with a null description/permissions_boundary as ""."""
-    if kind == "aws_iam_role" and created and type(expected) is dict and type(actual) is dict:
-        return expected | {key: "" for key in ("description", "permissions_boundary")
-                           if key in expected and expected[key] is None and actual.get(key) == ""}
+def _provider_normalized(kind, expected, actual):
+    """The AWS provider applies ECS task definitions with null modes as "" and re-serialized definitions."""
     if kind != "aws_ecs_task_definition" or type(expected) is not dict or type(actual) is not dict:
         return expected
     resolved = dict(expected)
@@ -111,6 +107,17 @@ def _provider_normalized(kind, expected, actual, created=False):
     if type(planned) is str and type(applied) is str and _same_json(planned, applied):
         resolved["container_definitions"] = applied
     return resolved
+
+
+def _create_zero_values(plan, item, expected, actual):
+    """At create, the AWS provider stores unconfigured optional, non-computed attributes as ""/{}/[]."""
+    from tools.cnesdata_delivery.lifecycle_contract import CREATE_ZERO_VALUES, _configured
+    if "create" not in item["change"].get("actions", ()) or type(expected) is not dict or type(actual) is not dict:
+        return expected
+    zero = CREATE_ZERO_VALUES.get(item.get("type"), {})
+    keys = {key for key, value in zero.items() if key in expected and expected[key] is None
+            and type(actual.get(key)) is type(value) and actual[key] == value}
+    return expected | {key: type(zero[key])() for key in keys - _configured(plan, item)} if keys else expected
 
 
 def applied_state(plan, state):
@@ -151,9 +158,8 @@ def applied_state(plan, state):
             and set(observed) == {item["address"] for item in changes}, "saved-plan state resource set")
     for item in changes:
         change, actual = item["change"], observed[item["address"]]
-        created = change.get("actions") == ["create"] and change.get("before") is None
-        match(_provider_normalized(item.get("type"), change["after"], actual, created), actual,
-              change.get("after_unknown", False))
+        expected = _provider_normalized(item.get("type"), change["after"], actual)
+        match(_create_zero_values(plan, item, expected, actual), actual, change.get("after_unknown", False))
     for name, change in plan.get("output_changes", {}).items():
         if change["after"] is None and not change.get("after_unknown"):
             require(name not in state.get("outputs", {}), "saved-plan removed output")

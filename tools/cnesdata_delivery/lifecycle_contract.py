@@ -1634,6 +1634,27 @@ CREATE_DEFAULTS = {
     "aws_cloudwatch_event_rule": {"name", "name_prefix", "region"},
     "aws_cloudwatch_metric_alarm": {"evaluate_low_sample_count_percentiles", "region"},
 }
+# Pinned AWS6.54.0 schema optional, non-computed string/map/list/set attributes and their zero value, which the
+# provider stores at create when the configuration leaves them unset (contract.applied_state).
+# Proof sha256 c445fd53bf26e75f37cb54c00a0e1e6891b6f554e62c4ba5a33008632fd6c24e.
+CREATE_ZERO_VALUES = {
+    "aws_cloudwatch_event_rule": {"description": "", "event_bus_name": "", "event_pattern": "", "role_arn": "",
+        "schedule_expression": "", "state": "", "tags": {}},
+    "aws_cloudwatch_metric_alarm": {"alarm_actions": [], "alarm_description": "", "comparison_operator": "",
+        "dimensions": {}, "extended_statistic": "", "insufficient_data_actions": [], "metric_name": "",
+        "namespace": "", "ok_actions": [], "statistic": "", "tags": {}, "threshold_metric_id": "",
+        "treat_missing_data": "", "unit": ""},
+    "aws_ecs_task_definition": {"cpu": "", "execution_role_arn": "", "ipc_mode": "", "memory": "", "pid_mode": "",
+        "requires_compatibilities": [], "tags": {}, "task_role_arn": ""},
+    "aws_iam_role": {"description": "", "path": "", "permissions_boundary": "", "tags": {}},
+    "aws_iam_role_policy": {},
+    "aws_lambda_permission": {"event_source_token": "", "function_url_auth_type": "", "principal_org_id": "",
+        "qualifier": "", "source_account": "", "source_arn": ""},
+    "aws_scheduler_schedule": {"description": "", "end_date": "", "kms_key_arn": "",
+        "schedule_expression_timezone": "", "start_date": "", "state": ""},
+    "aws_scheduler_schedule_group": {"tags": {}},
+    "aws_sfn_state_machine": {"tags": {}, "type": ""},
+}
 
 
 def _configured(plan, row):

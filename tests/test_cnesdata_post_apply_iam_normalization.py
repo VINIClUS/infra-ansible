@@ -61,7 +61,9 @@ def policy_after():
 
 
 def change(address, after, unknown, actions=("create",), before=None):
-    return {"address": address, "mode": "managed", "type": address.split(".")[-2],
+    module, kind, name = address.rsplit(".", 2)
+    return {"address": address, "module_address": module, "mode": "managed", "type": kind,
+            "name": name.split("[")[0],
             "change": {"actions": list(actions), "before": before, "after": after, "after_unknown": unknown}}
 
 
@@ -71,10 +73,26 @@ def instance(address, attributes):
             "instances": [{"index_key": 0, "attributes": attributes}]}
 
 
-def vector(after=None, applied=None, actions=("create",), before=None):
+def configuration(*resources):
+    calls = {}
+    for address, names in resources:
+        module, kind, name = address.rsplit(".", 2)
+        call = calls.setdefault(module.removeprefix("module."), {"module": {"resources": []}})
+        call["module"]["resources"].append({
+            "address": kind + "." + name.split("[")[0], "mode": "managed", "type": kind, "name": name.split("[")[0],
+            "expressions": {key: {"constant_value": None} for key in sorted(names)}})
+    return {"root_module": {"module_calls": calls}}
+
+
+ROLE_CONFIGURED = {"assume_role_policy", "max_session_duration", "name", "tags"}
+POLICY_CONFIGURED = {"name", "policy", "role"}
+
+
+def vector(after=None, applied=None, actions=("create",), before=None, configured=ROLE_CONFIGURED):
     plan = {"resource_changes": [
         change(ROLE, role_after() if after is None else after, ROLE_UNKNOWN, actions, before),
-        change(POLICY, policy_after(), {"id": True, "name_prefix": True})]}
+        change(POLICY, policy_after(), {"id": True, "name_prefix": True})],
+        "configuration": configuration((ROLE, configured), (POLICY, POLICY_CONFIGURED))}
     state = {"resources": [
         instance(ROLE, role_applied() if applied is None else applied),
         instance(POLICY, policy_after() | {"id": "example-static-observer:example-static-observer-runtime",
@@ -93,13 +111,11 @@ def test_applied_state_aceita_description_e_permissions_boundary_nulos_que_o_pro
 def test_applied_state_aceita_cada_atributo_normalizado_sozinho(attribute):
     other = "permissions_boundary" if attribute == "description" else "description"
     after = role_after() | {other: "fixed"}
-    contract.applied_state(*vector(after, role_applied() | {other: "fixed"}))
+    contract.applied_state(*vector(after, role_applied() | {other: "fixed"}, configured=ROLE_CONFIGURED | {other}))
 
 
 def _refusing(mutation):
     after, applied = role_after(), role_applied()
-    if mutation == "outro-atributo-nulo":
-        after["path"], applied["path"] = None, ""
     if mutation == "description-planejada-mudou":
         after["description"] = "fixed"
     if mutation == "boundary-planejado-mudou":
@@ -111,7 +127,7 @@ def _refusing(mutation):
     return after, applied
 
 
-@pytest.mark.parametrize("mutation", ["outro-atributo-nulo", "description-planejada-mudou", "boundary-planejado-mudou",
+@pytest.mark.parametrize("mutation", ["description-planejada-mudou", "boundary-planejado-mudou",
                                       "nulo-aplicado-com-valor", "nulo-aplicado-como-false"])
 def test_applied_state_continua_recusando_o_que_nao_e_a_normalizacao_do_create_do_role(mutation):
     with pytest.raises(ValueError, match="saved-plan known value changed"):
@@ -125,11 +141,81 @@ def test_applied_state_recusa_a_mesma_normalizacao_num_update_do_role():
 
 
 @pytest.mark.parametrize("kind", ["aws_iam_policy", "aws_iam_role_policy", "aws_iam_user"])
-def test_applied_state_recusa_nulo_criado_vazio_em_outro_tipo(kind):
+def test_applied_state_recusa_nulo_criado_vazio_em_tipo_fora_da_tabela_do_schema(kind):
     address = f"module.runtime_iam.{kind}.example[0]"
-    plan = {"resource_changes": [change(address, {"name": "example", "description": None}, {})]}
+    plan = {"resource_changes": [change(address, {"name": "example", "description": None}, {})],
+            "configuration": configuration((address, {"name"}))}
     state = {"resources": [instance(address, {"name": "example", "description": ""})]}
     with pytest.raises(ValueError, match="saved-plan known value changed"):
+        contract.applied_state(plan, state)
+
+
+EVIDENCE = {
+    "aws_iam_role": ({"name": "example-mode-seed", "assume_role_policy": TRUST_PLANNED, "max_session_duration": 3600,
+                      "path": "/"}, {"description": "", "permissions_boundary": "", "tags": {}}),
+    "aws_cloudwatch_metric_alarm": ({"alarm_name": "example-repeated-failure", "evaluation_periods": 1,
+                                     "threshold": 1}, {
+        "dimensions": {}, "extended_statistic": "", "insufficient_data_actions": [], "metric_name": "",
+        "namespace": "", "ok_actions": [], "statistic": "", "tags": {}, "threshold_metric_id": "", "unit": ""}),
+    "aws_cloudwatch_event_rule": ({"name": "example-task-outcome", "event_pattern": "{}"},
+                                  {"description": "", "role_arn": "", "schedule_expression": "", "tags": {}}),
+    "aws_sfn_state_machine": ({"name": "example-processor", "definition": "{}",
+                               "role_arn": "arn:aws:iam::111122223333:role/example-sfn"}, {"tags": {}}),
+    "aws_lambda_permission": ({"action": "lambda:InvokeFunction", "function_name": "example",
+                               "principal": "events.amazonaws.com"}, {"qualifier": ""}),
+}
+CREATES = [("create",), ("delete", "create"), ("create", "delete")]
+
+
+def create_case(kind, actions=("create",), configured=None, after_extra=None, applied_extra=None):
+    address = f"module.example.{kind}.example[0]"
+    fixed, zeros = EVIDENCE[kind]
+    after = fixed | {key: None for key in zeros} | (after_extra or {})
+    applied = fixed | zeros | (applied_extra or {})
+    before = None if actions == ("create",) else dict(applied)
+    plan = {"resource_changes": [change(address, after, {}, actions, before)],
+            "configuration": configuration((address, set(fixed) if configured is None else configured))}
+    return plan, {"resources": [instance(address, applied)]}
+
+
+@pytest.mark.parametrize("actions", CREATES, ids=["create", "delete-create", "create-delete"])
+@pytest.mark.parametrize("kind", sorted(EVIDENCE))
+def test_applied_state_aceita_o_valor_zero_do_schema_em_atributo_opcional_nao_configurado_na_criacao(kind, actions):
+    plan, state = create_case(kind, actions)
+    pristine = copy.deepcopy(plan)
+    contract.applied_state(plan, state)
+    assert plan == pristine
+
+
+@pytest.mark.parametrize("actions", CREATES[1:], ids=["delete-create", "create-delete"])
+def test_applied_state_aceita_o_vetor_do_static_observer_na_metade_create_de_um_replace(actions):
+    contract.applied_state(*vector(actions=actions, before=role_applied()))
+
+
+@pytest.mark.parametrize("kind,arguments", [
+    ("aws_iam_role", {"configured": {"name", "assume_role_policy", "max_session_duration", "path", "description"}}),
+    ("aws_cloudwatch_metric_alarm", {"configured": {"alarm_name", "evaluation_periods", "threshold", "dimensions"}}),
+    ("aws_iam_role", {"after_extra": {"name_prefix": None}, "applied_extra": {"name_prefix": ""}}),
+    ("aws_cloudwatch_event_rule", {"after_extra": {"region": None}, "applied_extra": {"region": ""}}),
+    ("aws_iam_role", {"after_extra": {"inexistente": None}, "applied_extra": {"inexistente": ""}}),
+    ("aws_iam_role", {"applied_extra": {"description": "x"}}),
+    ("aws_cloudwatch_metric_alarm", {"applied_extra": {"dimensions": {"ClusterName": "example"}}}),
+    ("aws_cloudwatch_metric_alarm", {"applied_extra": {"ok_actions": ["arn:aws:sns:us-east-2:111122223333:x"]}}),
+    ("aws_iam_role", {"applied_extra": {"tags": ""}}),
+    ("aws_cloudwatch_metric_alarm", {"applied_extra": {"unit": []}}),
+    ("aws_iam_role", {"actions": ("update",)}),
+    ("aws_cloudwatch_event_rule", {"actions": ("no-op",)}),
+], ids=["configurado", "configurado-mapa", "computado", "computado-region", "fora-do-schema", "valor-nao-zero",
+        "mapa-nao-vazio", "lista-nao-vazia", "zero-de-outro-tipo", "zero-de-outro-tipo-lista", "update", "no-op"])
+def test_applied_state_continua_recusando_o_que_nao_e_o_valor_zero_do_schema_na_criacao(kind, arguments):
+    with pytest.raises(ValueError, match="saved-plan known value changed"):
+        contract.applied_state(*create_case(kind, **arguments))
+
+
+def test_applied_state_sem_configuration_recusa_o_valor_zero():
+    plan, state = create_case("aws_iam_role")
+    del plan["configuration"]
+    with pytest.raises(ValueError, match="configured create resource"):
         contract.applied_state(plan, state)
 
 
