@@ -1634,15 +1634,77 @@ CREATE_DEFAULTS = {
     "aws_cloudwatch_event_rule": {"name", "name_prefix", "region"},
     "aws_cloudwatch_metric_alarm": {"evaluate_low_sample_count_percentiles", "region"},
 }
+# Pinned AWS6.54.0 schema optional, non-computed string/number/bool/map/list/set attributes, nested blocks as
+# dotted paths, with the zero value the provider stores at create when the configuration leaves them unset
+# (contract.applied_state). Proof sha256 c445fd53bf26e75f37cb54c00a0e1e6891b6f554e62c4ba5a33008632fd6c24e.
+CREATE_ZERO_VALUES = {
+    "aws_cloudwatch_event_rule": {"description": "", "event_bus_name": "", "event_pattern": "",
+        "force_destroy": False, "is_enabled": False, "role_arn": "", "schedule_expression": "", "state": "",
+        "tags": {}},
+    "aws_cloudwatch_metric_alarm": {"actions_enabled": False, "alarm_actions": [], "alarm_description": "",
+        "comparison_operator": "", "datapoints_to_alarm": 0, "dimensions": {},
+        "evaluation_criteria.promql_criteria.pending_period": 0,
+        "evaluation_criteria.promql_criteria.recovery_period": 0, "evaluation_interval": 0, "evaluation_periods": 0,
+        "extended_statistic": "", "insufficient_data_actions": [], "metric_name": "", "metric_query.account_id": "",
+        "metric_query.expression": "", "metric_query.label": "", "metric_query.metric.dimensions": {},
+        "metric_query.metric.namespace": "", "metric_query.metric.unit": "", "metric_query.period": 0,
+        "metric_query.return_data": False, "namespace": "", "ok_actions": [], "period": 0, "statistic": "",
+        "tags": {}, "threshold": 0, "threshold_metric_id": "", "treat_missing_data": "", "unit": ""},
+    "aws_ecs_task_definition": {"cpu": "", "execution_role_arn": "", "ipc_mode": "", "memory": "", "pid_mode": "",
+        "placement_constraints.expression": "", "proxy_configuration.properties": {}, "proxy_configuration.type": "",
+        "requires_compatibilities": [], "runtime_platform.cpu_architecture": "",
+        "runtime_platform.operating_system_family": "", "skip_destroy": False, "tags": {}, "task_role_arn": "",
+        "track_latest": False, "volume.docker_volume_configuration.autoprovision": False,
+        "volume.docker_volume_configuration.driver_opts": {}, "volume.docker_volume_configuration.labels": {},
+        "volume.efs_volume_configuration.authorization_config.access_point_id": "",
+        "volume.efs_volume_configuration.authorization_config.iam": "",
+        "volume.efs_volume_configuration.root_directory": "",
+        "volume.efs_volume_configuration.transit_encryption": "",
+        "volume.efs_volume_configuration.transit_encryption_port": 0, "volume.host_path": "",
+        "volume.s3files_volume_configuration.access_point_arn": "",
+        "volume.s3files_volume_configuration.root_directory": "",
+        "volume.s3files_volume_configuration.transit_encryption_port": 0},
+    "aws_iam_role": {"description": "", "force_detach_policies": False, "inline_policy.name": "",
+        "inline_policy.policy": "", "max_session_duration": 0, "path": "", "permissions_boundary": "", "tags": {}},
+    "aws_iam_role_policy": {},
+    "aws_lambda_permission": {"event_source_token": "", "function_url_auth_type": "",
+        "invoked_via_function_url": False, "principal_org_id": "", "qualifier": "", "source_account": "",
+        "source_arn": "", "timeouts.create": "", "timeouts.delete": "", "timeouts.read": ""},
+    "aws_scheduler_schedule": {"description": "", "end_date": "",
+        "flexible_time_window.maximum_window_in_minutes": 0, "kms_key_arn": "", "schedule_expression_timezone": "",
+        "start_date": "", "state": "", "target.ecs_parameters.capacity_provider_strategy.base": 0,
+        "target.ecs_parameters.capacity_provider_strategy.weight": 0,
+        "target.ecs_parameters.enable_ecs_managed_tags": False,
+        "target.ecs_parameters.enable_execute_command": False, "target.ecs_parameters.group": "",
+        "target.ecs_parameters.launch_type": "",
+        "target.ecs_parameters.network_configuration.assign_public_ip": False,
+        "target.ecs_parameters.network_configuration.security_groups": [],
+        "target.ecs_parameters.placement_constraints.expression": "",
+        "target.ecs_parameters.placement_strategy.field": "", "target.ecs_parameters.platform_version": "",
+        "target.ecs_parameters.propagate_tags": "", "target.ecs_parameters.reference_id": "",
+        "target.ecs_parameters.tags": {}, "target.ecs_parameters.task_count": 0, "target.input": "",
+        "target.retry_policy.maximum_event_age_in_seconds": 0, "target.retry_policy.maximum_retry_attempts": 0,
+        "target.sqs_parameters.message_group_id": ""},
+    "aws_scheduler_schedule_group": {"tags": {}, "timeouts.create": "", "timeouts.delete": ""},
+    "aws_sfn_state_machine": {"encryption_configuration.kms_data_key_reuse_period_seconds": 0,
+        "encryption_configuration.kms_key_id": "", "encryption_configuration.type": "",
+        "logging_configuration.include_execution_data": False, "logging_configuration.level": "",
+        "logging_configuration.log_destination": "", "publish": False, "tags": {}, "timeouts.create": "",
+        "timeouts.delete": "", "timeouts.update": "", "tracing_configuration.enabled": False, "type": ""},
+}
 
 
-def _configured(plan, row):
+def _configured_expressions(plan, row):
     module = plan.get("configuration", {}).get("root_module", {})
     for name in row.get("module_address", "").split(".")[1::2]:
         module = module.get("module_calls", {}).get(name, {}).get("module", {})
     rows = [item for item in module.get("resources", []) if item.get("address") == row["type"] + "." + row.get("name", "")]
     c.require(len(rows) == 1 and type(rows[0].get("expressions")) is dict, "configured create resource")
-    return set(rows[0]["expressions"])
+    return rows[0]["expressions"]
+
+
+def _configured(plan, row):
+    return set(_configured_expressions(plan, row))
 
 
 # A dynamic block never reaches configuration.expressions, so an unknown nested block is a default only when the
