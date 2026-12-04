@@ -1215,6 +1215,17 @@ def test_plan_activation_carrier_authenticates_original_ext2_in_two_sessions(gat
     assert s3.calls == []
 
 
+def test_carrier_de_ativacao_aceita_relogio_com_fracao_de_segundo(gate, crypto, tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+    from tools.cnesdata_delivery import lifecycle_runtime as lr
+    governance, step, owner, window, api, _, factory, _, payload, lc = _plan_activation_case(gate, crypto, tmp_path, monkeypatch)
+    now = datetime(2027, 1, 1, tzinfo=timezone.utc).timestamp() + 0.418
+    raw = lr.plan_activation_carrier(governance=governance, step=step, owner=owner, window=window,
+                                     terraform_raw=b"{}\n", github=api, session_factory=factory, now=now)
+    assert lc.inputs_envelope(raw, owner=owner, window=window)["activation_sha256"] == c.sha(payload)
+    assert c.loads(raw, canonical=True, limit=786432)["preparation"]["observed_at"] == int(now)
+
+
 @pytest.mark.parametrize("mutation", ["selection-version", "foreign-reference", "ceiling-key", "ceiling-bucket"])
 def test_plan_activation_carrier_refuses_outside_selection_or_ceiling(gate, crypto, tmp_path, monkeypatch, mutation):
     from datetime import datetime, timezone
