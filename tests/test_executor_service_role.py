@@ -31,11 +31,28 @@ def out(result) -> str:
     return result.stdout + result.stderr
 
 
+STUB_COMPOSE_MODULE = """#!/usr/bin/python
+from ansible.module_utils.basic import AnsibleModule
+
+AnsibleModule(argument_spec={}, bypass_checks=True).fail_json(msg="stub docker_compose_v2 must never run")
+"""
+
+
+def stub_collections(tmp_path: Path) -> Path:
+    """A community.docker stand-in so the role parses where the collection is absent (CI)."""
+    root = tmp_path / "collections"
+    modules = root / "ansible_collections/community/docker/plugins/modules"
+    modules.mkdir(parents=True, exist_ok=True)
+    (modules / "docker_compose_v2.py").write_text(STUB_COMPOSE_MODULE, encoding="utf-8")
+    return root
+
+
 def ansible_env(tmp_path: Path, extra_path: Path | None = None) -> dict:
     path = f"{extra_path}:{os.environ['PATH']}" if extra_path else os.environ["PATH"]
     return {
         **os.environ,
         "PATH": path,
+        "ANSIBLE_COLLECTIONS_PATH": str(stub_collections(tmp_path)),
         "ANSIBLE_ROLES_PATH": str(ROOT / "roles"),
         "ANSIBLE_LOCAL_TEMP": str(tmp_path / "ans-local"),
         "ANSIBLE_REMOTE_TEMP": str(tmp_path / "ans-remote"),
