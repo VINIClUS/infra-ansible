@@ -957,8 +957,13 @@ def _mode_role(governance, authority, code, alias):
               and role.get("RoleName") == "cnesdata-prod-" + alias.replace("_", "-")
               and type(role.get("RoleId")) is str and bool(role["RoleId"])
               and c.canonical(entry["policy"]["PolicyDocument"]) == c.canonical(authority.documents["role." + alias])
-              and len(names) == 1 and type(names[0]) is list and name in names[0], "mode session role readback")
+              and len(names) == 1 and name in _session_names(names[0]), "mode session role readback")
     return {"role_arn": role["Arn"], "role_id": role["RoleId"], "session_name": name}
+
+
+def _session_names(value):
+    # IAM GetRole returns a single-element trust condition array as a scalar.
+    return [value] if type(value) is str else value if type(value) is list else []
 
 
 def _mode_application(governance, application, documents, target, role, clock):
