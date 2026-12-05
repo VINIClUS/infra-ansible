@@ -7,6 +7,7 @@ import types
 
 import pytest
 
+from fixtures.cnesdata_delivery_lifecycle import FENCE_PROVIDER_DEFAULT_TAGS
 from fixtures.cnesdata_stage_open import stage_open_published  # noqa: F401
 
 from tools.cnesdata_delivery import contract as c, runtime
@@ -1635,7 +1636,8 @@ def _fence_contract_case(*, original_serial=1, probe=False, release_id=REAL_RELE
     origin_current["size"] = len(c.canonical(checkpoint))
     origin_current["step"] = lc.FENCE_PREPARE_PRODUCER["step"]
     documents = {"get_role": {"Role": {"RoleName": name, "Arn": role["role_arn"], "RoleId": role["role_id"], "MaxSessionDuration": 3600,
-        "AssumeRolePolicyDocument": role["trust"], "Tags": [{"Key": "ReleaseId", "Value": "r1"}]}},
+        "AssumeRolePolicyDocument": role["trust"], "Tags": [{"Key": "ReleaseId", "Value": "r1"}]
+        + [{"Key": key, "Value": value} for key, value in FENCE_PROVIDER_DEFAULT_TAGS.items()]}},
         "list_role_policies": {"PolicyNames": [name + "-gate"], "IsTruncated": False},
         "list_attached_role_policies": {"AttachedPolicies": [], "IsTruncated": False},
         "get_role_policy": {"RoleName": name, "PolicyName": name + "-gate", "PolicyDocument": role["policy"]}}
@@ -2912,6 +2914,13 @@ def _current_fence_projection_case(mutation=None, serial=2, *, probe=False):
     old_checkpoint["readbacks"] = readbacks
     if mutation == "old-principal": envelope["plan"]["phase_a_inputs"]["canary_trusted_principal_arn"] += "-foreign"
     if mutation == "old-policy": readbacks[-1]["observed"]["PolicyDocument"] = {"Version": "2012-10-17", "Statement": []}
+    tags_all = {"state-tags-all": {"Owner": "other"}, "state-tag-extra": {"Foreign": "x"}, "state-release-tag": {"ReleaseId": "r2"}}
+    if mutation in tags_all:
+        plan["resource_changes"][0]["change"]["after"]["tags_all"].update(tags_all[mutation])
+        state["resources"][0]["instances"][0]["attributes"]["tags_all"].update(tags_all[mutation])
+    if mutation == "state-no-tags-all":
+        plan["resource_changes"][0]["change"]["after"].pop("tags_all")
+        state["resources"][0]["instances"][0]["attributes"].pop("tags_all")
     for row in readbacks: row["sha256"] = c.sha(c.canonical(row["observed"]))
     ref = carrier["origin"]
     historical = {"envelope": envelope, "checkpoint": old_checkpoint, "predecessor_reference": ref}
@@ -4580,7 +4589,7 @@ def _fence_prepare_package_case(monkeypatch, mutation=None, windows=MINIMUM_WIND
     return kwargs, calls, fragment
 
 
-def test_fence_evaluation_binds_shared_table_and_strictly_precedes_freeze(monkeypatch):
+def test_fence_evaluation_binds_applied_table_and_strictly_precedes_freeze(monkeypatch):
     from tools.cnesdata_delivery import lifecycle_runtime as lr
     kwargs, _, _ = _fence_prepare_package_case(monkeypatch)
     scope_of, documents_of, seen = lr.fence_evaluation_scope, lr.fence_evaluation_documents, {}
@@ -4594,7 +4603,8 @@ def test_fence_evaluation_binds_shared_table_and_strictly_precedes_freeze(monkey
     monkeypatch.setattr(lr, "fence_evaluation_documents", documents_spy)
     lr.fence_prepare_package(**kwargs)
     scope = seen["scope"]
-    with pytest.raises(ValueError, match="fence table equals authenticated shared output"):
+    assert scope["control_table_arn"] == "arn:aws:dynamodb:us-east-2:111122223333:table/cnesdata-prod-control-plane"
+    with pytest.raises(ValueError, match="fence table equals the applied control-plane table"):
         scope_of(**scope | {"control_table_arn": scope["control_table_arn"] + "-other"})
     documents = seen["documents"]
     frozen = int(min(c.instant(documents["pin"]["frozen_until"]), c.instant(documents["fragment"]["enabled_until"])))

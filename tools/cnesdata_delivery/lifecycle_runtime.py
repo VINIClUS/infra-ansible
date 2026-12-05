@@ -498,8 +498,10 @@ def fence_current_role_projection(*, plan_raw, inputs_raw, state_raw, sources, o
     old_role = observed["get_role"]["Role"]
     c.require(not old_role.get("PermissionsBoundary") and old_role["Arn"] == role["arn"]
               and old_role["RoleId"] == role["unique_id"] and old_role["MaxSessionDuration"] == role["max_session_duration"] == 3600
-              and c.canonical(old_role["AssumeRolePolicyDocument"]) == c.canonical(c.loads(role["assume_role_policy"].encode()))
-              and old_role["Tags"] == [{"Key": "ReleaseId", "Value": release["canary_id"]}]
+              and c.canonical(c._iam_document(old_role["AssumeRolePolicyDocument"]))
+              == c.canonical(c._iam_document(c.loads(role["assume_role_policy"].encode())))
+              and type(role.get("tags_all")) is dict and lc.iam_tags(old_role.get("Tags")) == role["tags_all"]
+              and role["tags_all"].get("ReleaseId") == release["canary_id"]
               and role["tags"] == {"ReleaseId": release["canary_id"]}
               and c.canonical(observed["get_role_policy"]["PolicyDocument"]) == c.canonical(resolver.policy(policy_address)), "fence original/current applied role projection")
     projected = {"role_arn": role["arn"], "role_name": role_name, "role_id": role["unique_id"], "policy_name": policy["name"],
@@ -587,17 +589,25 @@ def fence_policy_scope(governance, policy):
             "machine_arn": match[1].replace(":execution:", ":stateMachine:")[:-1]}
 
 
+def applied_control_table_arn(state_raw):
+    """Args: applied product state bytes. Returns: the control-plane table ARN. Raises: ValueError."""
+    # The product creates the table (runtime_grants.table_arn); the contract adds no shared_outputs leaf for it.
+    table = lc.state_resources(c.loads(state_raw, state=True)).get("module.control_plane.aws_dynamodb_table.control_plane")
+    c.require(type(table) is dict and type(table.get("arn")) is str, "fence applied control-plane table")
+    return table["arn"]
+
+
 def fence_evaluation_scope(*, governance, role, control_table_arn, owner, checkpoint_sha256):
     """Effective fence scope from the authenticated projected role policy (item 2).
 
-    The table derived by fence_policy_scope must equal the authenticated
-    Terraform shared_outputs value. Evidence is the own-run closed-ready intent
-    for (owner, caller, checkpoint, sequence 0).
+    The table derived by fence_policy_scope must equal the control-plane table
+    of the applied state. Evidence is the own-run closed-ready intent for
+    (owner, caller, checkpoint, sequence 0).
     """
     from tools.cnesdata_delivery.coordination_lease import KEY
     derived = fence_policy_scope(governance, role["policy"])
     table, prefix = derived["control_table_arn"], derived["execution_prefix"]
-    c.require(table == control_table_arn, "fence table equals authenticated shared output")
+    c.require(table == control_table_arn, "fence table equals the applied control-plane table")
     machine = derived["machine_arn"].rsplit(":", 1)[1]
     identity = lc.application_identity(owner, required=True)
     request_owner = {key: owner[key] for key in [*lc.OWNER_FIELDS, "owner_sha256"]}
@@ -750,9 +760,8 @@ def fence_prepare_package(*, api, aws, governance, request, run, owner, guard, a
         guard=guard, clock=clock, sleep=sleep)
     preparation = {"admitted_at": window["admitted_at"], "deadline": window["preparation_deadline"],
                    "observed_at": readbacks["readbacks"][-1]["observed_at"]}
-    terraform = c.loads(terraform_raw, canonical=True)
     scope, execution_prefix = fence_evaluation_scope(governance=governance, role=role,
-        control_table_arn=terraform["shared_outputs"]["control_table_arn"], owner=owner, checkpoint_sha256=c.sha(checkpoint_raw))
+        control_table_arn=applied_control_table_arn(state_raw), owner=owner, checkpoint_sha256=c.sha(checkpoint_raw))
     from tools.cnesdata_delivery.session_owner import operation_authority
     documents = fence_evaluation_documents(governance=governance, pin=operation_authority(authority).pin, fragment=fragment, owner=owner, role=role,
         control_table_arn=scope["control_table_arn"], execution_prefix=execution_prefix, observed_at=preparation["observed_at"],
