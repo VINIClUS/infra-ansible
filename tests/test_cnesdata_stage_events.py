@@ -1098,15 +1098,27 @@ def test_phase_b_handler_roda_o_closed_ready_no_estagio_api_com_os_insumos_que_o
     assert world.keeper.uncertainty() == [] and world.store.get()[0]["status"] == "held"
 
 
-def test_phase_b_handler_recusa_o_modo_established_sem_capability_nem_child(monkeypatch):
-    """Established Phase B fails closed before any closed-ready input exists; the keeper holds the lease in the API stage."""
+def test_phase_b_handler_recusa_established_sem_state_machine_existente_sem_capability_nem_child(monkeypatch):
+    """Established means Phase A already ran the machine (product phase_b): without it in B's before, no child runs."""
     world = _prepared_world(monkeypatch)
     world.b_approval["delta"]["mode"] = "established"
     world.b_files["approval.json"] = c.canonical(world.b_approval)
-    with pytest.raises(ValueError, match="^phase_b=established_mode_unsupported$"):
+    with pytest.raises(ValueError, match="^phase_b=established_requires_state_machine$"):
         world.handlers["phase-b"](world.keeper, dict(B_REFERENCE))
     assert world.events[3:] == [] and world.ready_capability == [] and world.uploads == []
     assert _lifecycle(world)["stage"] == "api" and world.store.get()[0]["status"] == "held"
+
+
+def test_phase_b_handler_established_publica_o_closed_ready_com_rotas_initial(monkeypatch):
+    """X22: an established B (machine definition update over Phase A's machine) reaches closed-ready; the routes keep the
+    initial scheduler prior that product promote_mode reads for phase-c."""
+    world = _prepared_world(monkeypatch)
+    world.b_approval["delta"].update(mode="established", before={"module.processing.aws_sfn_state_machine.processor[0]": {"definition": "{}"}})
+    world.b_files["approval.json"] = c.canonical(world.b_approval)
+    world.handlers["phase-b"](world.keeper, dict(B_REFERENCE))
+    (name, files), = world.uploads
+    assert name == "cnesdata-closed-ready-4242-1"
+    assert c.loads(files["phase-b.json"], canonical=True)["routes"]["mode"] == "initial"
 
 
 def test_phase_b_handler_recusa_b_initial_que_atualiza_uma_state_machine_existente(monkeypatch):
