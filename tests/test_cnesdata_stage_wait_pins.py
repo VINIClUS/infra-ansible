@@ -66,23 +66,6 @@ def test_entrada_da_espera_exporta_owner_e_geracao_do_marcador_para_o_github_env
     assert capsys.readouterr().out.startswith("stage_wait stage=phase-b setup_seconds=")
 
 
-def test_entrada_da_espera_espera_os_produtores_antes_de_exportar_o_owner(monkeypatch, tmp_path):
-    pins = Pins(monkeypatch, tmp_path, steps=("prepared", "audited"))
-    stage_wait.main()
-    (call,) = pins.calls
-    assert call["producers"] == pins.producers and 0 <= call["ceiling"] <= stage_wait.MAX_WAIT_SECONDS
-
-
-def test_entrada_da_espera_nao_exporta_o_owner_se_a_espera_dos_payloads_recusa(monkeypatch, tmp_path):
-    pins = Pins(monkeypatch, tmp_path)
-    def refuse(*args, **kwargs):
-        raise ValueError("completed payload producer")
-    monkeypatch.setattr(stage_wait, "wait_for_payloads", refuse)
-    with pytest.raises(ValueError, match="completed payload producer"):
-        stage_wait.main()
-    assert not pins.env.exists()
-
-
 def test_entrada_da_espera_ignora_estagio_sem_primeiro_job_externo(monkeypatch, tmp_path):
     pins = Pins(monkeypatch, tmp_path)
     monkeypatch.setenv("PURPOSE", "api")
@@ -137,15 +120,6 @@ def test_execute_segue_adiante_com_o_owner_e_a_geracao_do_marcador(monkeypatch):
     assert after == ["identity"]
 
 
-def test_teto_dos_payloads_desconta_exatamente_o_tempo_ja_gasto_na_espera_do_marcador(monkeypatch, tmp_path):
-    pins = Pins(monkeypatch, tmp_path)
-    times = iter([1000.0, 1600.0])
-    monkeypatch.setattr(stage_wait, "time", type("T", (), {"time": staticmethod(lambda: next(times, 1600.0))}))
-    stage_wait.main()
-    (call,) = pins.calls
-    assert call["ceiling"] == stage_wait.wait_ceiling("phase-b", WINDOWS) - 600
-
-
 class ConditionalOnly(Api):
     def read(self, path, raw=False):
         if path == ARTIFACTS:
@@ -187,7 +161,7 @@ def test_linha_de_tempo_da_saida_bem_sucedida_leva_os_numeros_de_limite(monkeypa
     assert line.endswith("x_ratelimit_limit=5000 x_ratelimit_used=12 x_ratelimit_remaining=4988")
 
 
-@pytest.mark.parametrize("failing", ["wait_for_stage", "wait_for_payloads"])
+@pytest.mark.parametrize("failing", ["wait_for_stage"])
 def test_linha_de_tempo_sai_tambem_na_recusa_da_espera(monkeypatch, tmp_path, capsys, failing):
     Pins(monkeypatch, tmp_path)
     def refuse(*args, **kwargs):

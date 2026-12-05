@@ -199,6 +199,8 @@ jobs:
         run: python3 -m tools.cnesdata_delivery.stage_wait
       - name: Repeat source gate then request exact OIDC role
         run: python3 -m tools.cnesdata_delivery.plan_gate credentials
+      - name: Wait for producer payloads before any AWS call
+        run: python3 -m tools.cnesdata_delivery.stage_wait payloads
       - name: Execute under CAS watchdog and verify final publication
         id: gate
         run: python3 -m tools.cnesdata_delivery.plan_gate execute

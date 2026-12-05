@@ -438,7 +438,7 @@ def test_native_application_fragment_requires_original_owner_and_exact_iam_readb
     old_fragment["application_fragment"]["fragment_version"] = 3
     exchanges = []
     monkeypatch.setattr(lifecycle_runtime.time, "time", lambda: now)
-    monkeypatch.setattr(lifecycle_runtime, "admission", lambda role: (old_fragment,
+    monkeypatch.setattr(lifecycle_runtime, "admission", lambda role, **options: (old_fragment,
         {"source_sha": descriptor["source_sha"], "step": "prepare-plan"},
         {"purpose": "application-prepare", "direction": "advance"}, api, {"id": 44, "run_attempt": 1}, {}))
     monkeypatch.setattr(lifecycle_runtime, "oidc_credentials", lambda *args: exchanges.append(args))

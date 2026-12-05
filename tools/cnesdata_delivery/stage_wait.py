@@ -1,4 +1,4 @@
-"""Credential-free wait for the stage-open marker, and the keeper-side publication of it (E1, DD-2)."""
+"""Credential-free wait for the stage-open marker, the later producer-payload wait, and the keeper-side marker (E1, DD-2)."""
 import functools
 import http.client
 import os
@@ -41,8 +41,8 @@ def wait_ceiling(stage, windows):
     return min(MAX_WAIT_SECONDS, PREPARATION_ALLOWANCE_SECONDS + sum(windows["stages"][name] for name in through))
 
 
-def timing_line(stage, *, setup_seconds, wait_seconds, rate=None):
-    line = f"stage_wait stage={stage} setup_seconds={setup_seconds} wait_seconds={wait_seconds}"
+def timing_line(stage, *, setup_seconds, wait_seconds, rate=None, mode=None):
+    line = f"stage_wait stage={stage}{f' mode={mode}' if mode else ''} setup_seconds={setup_seconds} wait_seconds={wait_seconds}"
     if rate:
         line += f" x_ratelimit_limit={rate['limit']} x_ratelimit_used={rate['used']} x_ratelimit_remaining={rate['remaining']}"
     return line
@@ -210,7 +210,7 @@ def plan_inputs_present(artifacts, plan_inputs):
 
 
 def wait_for_payloads(api, run, *, producers, ceiling, plan_inputs=None, clock=time.time, sleep=time.sleep):
-    """Credential-free wait: poll the artifacts listing until every producer artifact (and, for a plan job, its own
+    """GitHub-only wait, no AWS call: poll the artifacts listing until every producer artifact (and, for a plan job, its own
     plan-inputs artifact) is listed, then decide with payload_publication over one jobs listing per poll (conditional
     GETs on both). plan_inputs is (artifact name, own job start seconds) or None."""
     started = clock()
@@ -437,14 +437,16 @@ def _governance():
     return json.loads(c.governance_bytes(os.environ["CNESDATA_DELIVERY_GOVERNANCE"].encode(), 262144))
 
 
-def main():
-    """Workflow entry: wait for the marker, export the bound owner for the later lease check, print one timing line."""
-    import json
+def main(mode="stage"):
+    """Workflow entry. stage: wait for the marker and export the bound owner (before credentials).
+    payloads: wait for the producer payloads (after credentials, before execute). One timing line each."""
     from tools.cnesdata_delivery import lifecycle_contract as lc
     from tools.cnesdata_delivery.provenance import GitHub
+    c.require(mode in ("stage", "payloads"), f"stage_wait=mode value={mode}")
     stage = os.environ["PURPOSE"]
     if stage not in STAGES_WITH_EXTERNAL_FIRST_JOB:
         return
+    c.require(mode == "stage" or bool(os.environ.get("STAGE_OPEN_OWNER_SHA256")), "stage_wait=payloads marker absent")
     run = {"id": int(os.environ["GITHUB_RUN_ID"]), "run_attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
            "head_sha": os.environ["EXPECTED_SOURCE_SHA"]}
     api = GitHub()
@@ -453,25 +455,36 @@ def main():
     setup = int(began - c.instant(job["started_at"]))
     try:
         require_rate_limit(api)
-        _wait_and_export(api, run, job, stage, lc.stage_windows(_governance()), began)
+        windows = lc.stage_windows(_governance())
+        if mode == "stage":
+            _wait_and_export(api, run, job, stage, windows)
+        else:
+            _wait_payloads(api, run, job, stage, windows)
     finally:
-        print(timing_line(stage, setup_seconds=setup, wait_seconds=int(time.time() - began), rate=getattr(api, "rate", None)))
+        print(timing_line(stage, setup_seconds=setup, wait_seconds=int(time.time() - began), rate=getattr(api, "rate", None),
+                          mode=None if mode == "stage" else mode))
 
 
-def _wait_and_export(api, run, job, stage, windows, began):
-    import json
+def _wait_and_export(api, run, job, stage, windows):
     index = wait_for_stage(api, run, job=job, stage=stage, windows=windows)
-    request = json.loads(os.environ["REQUEST_DESCRIPTOR"])
-    producers = _producers(api, run, _governance(), request)
-    from tools.cnesdata_delivery import plan_inputs
-    own = (plan_inputs.artifact_name(request["step"], run["id"], run["run_attempt"]), c.instant(job["started_at"])) if getattr(producers, "role", None) == "plan" else None
-    wait_for_payloads(api, run, producers=producers, plan_inputs=own,
-                      ceiling=max(0, wait_ceiling(stage, windows) - int(time.time() - began)))
     with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as handle:
         handle.write(f"STAGE_OPEN_OWNER_SHA256={index['owner_sha256']}\nSTAGE_OPEN_GENERATION={index['generation']}\n")
 
 
+def _wait_payloads(api, run, job, stage, windows):
+    import json
+    request = json.loads(os.environ["REQUEST_DESCRIPTOR"])
+    producers = _producers(api, run, _governance(), request)
+    from tools.cnesdata_delivery import plan_inputs
+    started = c.instant(job["started_at"])
+    own = (plan_inputs.artifact_name(request["step"], run["id"], run["run_attempt"]), started) if getattr(producers, "role", None) == "plan" else None
+    wait_for_payloads(api, run, producers=producers, plan_inputs=own,
+                      ceiling=max(0, wait_ceiling(stage, windows) - int(time.time() - started)))
+
+
 if __name__ == "__main__":
+    import sys
+
     from tools.cnesdata_delivery import stage_wait
 
-    stage_wait.main()
+    stage_wait.main(*sys.argv[1:2])

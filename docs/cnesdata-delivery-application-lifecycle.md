@@ -249,7 +249,9 @@ Implemented on `main`:
   `approval.json` (P11); the lifecycle catalog, the absence proof and the specified callers
   (P12).
 - Plan and deploy reusables with a single `execute` job each: `validate` is folded into
-  `execute` (P34), and pre-approved jobs wait for their stage without a credential (P35).
+  `execute` (P34), and pre-approved jobs wait for their stage without a credential (P35). The
+  credential exchange runs right after the stage-open marker; the producer-payload wait follows
+  it with GitHub reads only, no AWS call, and `execute` resolves the payloads itself (X20).
 - The keeper: the API stage with closed-ready and the host handoff (P14); the static stage
   with its broker, STS session and publish-static (P15) and its authenticated inputs (P15b);
   governed stage windows and the fixed deadline (P36); the mode-canary oracle and the `unit`,
@@ -420,7 +422,8 @@ with a public index. The changes are:
   other source of that name. The reader requires its own job `in_progress`, the unique artifact
   created after that job started, matching metadata and digest, the private index of step
   `plan-inputs-<plan step>` with the lease owner and generation, and `inputs.json` as the only
-  member. The P35 wait checks the artifact's presence in its same conditional listing.
+  member. The payload wait (P35, after the exchange since X20) checks the artifact's presence in
+  its same conditional listing.
 - REST budget. The model adds 55 point reads, the wait's polling and up to 340 re-reads of the
   caller run while GitHub still reports it waiting after the approval (20 per first source
   gate and boot, 600 s at 30 s). GitHub can register the production deployments of one run in

@@ -1827,7 +1827,7 @@ def publish(aws, governance, request, run, owner, files, api, guard, temp, statu
 
 def credentials(role):
     from tools.cnesdata_delivery import session_owner, session_policy
-    governance, request, step, api, run, _ = admission(role)
+    governance, request, step, api, run, _ = admission(role, resolve_payloads=False)
     session_owner.authenticate_lifecycle(governance, api, request["source_sha"], "application", "application-prepare", time.time())
     authority = session_owner.authenticate_lifecycle(governance, api, request["source_sha"], role, step["purpose"], time.time())
     restriction = session_policy.lifecycle_request(governance, request["source_sha"], run["id"], run["run_attempt"],
