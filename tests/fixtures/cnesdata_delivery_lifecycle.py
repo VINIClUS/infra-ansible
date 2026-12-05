@@ -575,6 +575,10 @@ def mode_source_case():
 MODE_CONTEXT_CODEC_VECTORS = [{'canonical_utf8': '{"label":"ação","schema_version":2}\n', 'scope': 'codec-only; semantic manifest acceptance not asserted', 'sha256': '5c5791a8324903d5a5ba10f3ff8f58dea87214151cc6407f1001d3beb004e27d'}, {'canonical_utf8': '{"owner":{"run_attempt":1,"run_id":123},"schema_version":2}\n', 'scope': 'codec-only; semantic manifest acceptance not asserted', 'sha256': '9b3238c6a46c92bf0d9e004123c200f98d26b8cdb09a7c76f618de7c35c64582'}]
 
 
+# IAM GetRole returns the provider default_tags too (state tags_all), not only the resource tags.
+FENCE_PROVIDER_DEFAULT_TAGS = {"ManagedBy": "opentofu", "Owner": "owner-fixture", "Project": "cnesdata", "Environment": "prod"}
+
+
 def fence_projection_case(*, probe=False):
     """Synthetic current plan/state; exact integrated promotion.tf, finite HCL inputs.
 
@@ -589,11 +593,17 @@ def fence_projection_case(*, probe=False):
     table = f"arn:aws:dynamodb:us-east-2:{account}:table/cnesdata-prod-control-plane"
     role_address = "module.runtime_iam.aws_iam_role.promotion_fence_operator[0]"
     policy_address = "module.runtime_iam.aws_iam_role_policy.promotion_fence_operator[0]"
-    root = b'''module "runtime_iam" {
+    table_address = "module.control_plane.aws_dynamodb_table.control_plane"
+    # Product wiring: the control table is a product resource, not a shared_outputs leaf.
+    root = b'''module "control_plane" {
+      source = "../../modules/control-plane"
+      table_name = "cnesdata-prod-control-plane"
+    }
+    module "runtime_iam" {
       source = "../../modules/runtime-iam"
       name_prefix = "cnesdata-prod"
       canary = { release_id = var.canary_release_id, trusted_principal_arn = var.canary_trusted_principal_arn }
-      runtime_grants = { table_arn = var.shared_outputs.control_table_arn }
+      runtime_grants = { table_arn = module.control_plane.table_arn }
     }'''
     canary = b'''locals {
       canary_count = 1
@@ -604,7 +614,10 @@ def fence_projection_case(*, probe=False):
         Condition = { StringEquals = { "sts:RoleSessionName" = "promotion-fence-${var.canary.release_id}" } }
       }] }) }
     }'''
+    outputs_path = "infra/opentofu/modules/control-plane/outputs.tf"
     sources = {"infra/opentofu/env/prod/main.tf": root, "infra/opentofu/modules/runtime-iam/canary.tf": canary,
+               outputs_path: b'output "table_arn" {\n  value = aws_dynamodb_table.control_plane.arn\n}\n',
+               "infra/opentofu/modules/control-plane/main.tf": b'resource "aws_dynamodb_table" "control_plane" {\n  name = var.table_name\n}\n',
                "infra/opentofu/modules/runtime-iam/promotion.tf": b'resource "aws_iam_role" "promotion_fence_operator" {\n  count = local.canary_count\n\n  name                 = "${var.name_prefix}-promotion-fence-operator"\n  assume_role_policy   = local.canary_principal_trust["operator"]\n  max_session_duration = local.canary_max_session_duration\n  tags                 = local.canary_tags\n}\n\nresource "aws_iam_role_policy" "promotion_fence_operator" {\n  count = local.canary_count\n\n  name = "${var.name_prefix}-promotion-fence-operator-gate"\n  role = aws_iam_role.promotion_fence_operator[0].id\n  policy = jsonencode({\n    Version = "2012-10-17"\n    Statement = [\n      {\n        Effect   = "Allow"\n        Action   = "dynamodb:GetItem"\n        Resource = var.runtime_grants.table_arn\n        Condition = {\n          "ForAllValues:StringEquals" = {\n            "dynamodb:LeadingKeys" = ["ENV#prod#FENCE", "ENV#prod#SEMAPHORE"]\n          }\n          Null = { "dynamodb:LeadingKeys" = "false" }\n        }\n      },\n      {\n        Effect   = "Allow"\n        Action   = "dynamodb:UpdateItem"\n        Resource = var.runtime_grants.table_arn\n        Condition = {\n          "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = ["ENV#prod#FENCE"] }\n          Null                        = { "dynamodb:LeadingKeys" = "false" }\n        }\n      },\n      {\n        Effect   = "Allow"\n        Action   = "dynamodb:ConditionCheckItem"\n        Resource = var.runtime_grants.table_arn\n        Condition = {\n          "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = ["ENV#prod#SEMAPHORE"] }\n          Null                        = { "dynamodb:LeadingKeys" = "false" }\n        }\n      },\n    ]\n  })\n}\n'}
     machine = f"arn:aws:states:us-east-2:{account}:stateMachine:cnesdata-prod"
     if probe:
@@ -618,15 +631,22 @@ def fence_projection_case(*, probe=False):
         required, allowed = reference_sets(node)
         return {"references": sorted(allowed)} if required else {"constant_value": Evaluator(lambda *_: None, Budget()).value(node)}
     call = {"source": "../../modules/runtime-iam", "expressions": {}, "module": {"resources": [], "outputs": {}}}
+    control = {"source": "../../modules/control-plane", "expressions": {}, "module": {"resources": [], "outputs": {}}}
     for kind, name, body in source_blocks(root):
+        target = call if name == "runtime_iam" else control
         for field, raw in attributes(body).items():
-            if field != "source": call["expressions"][field] = expression(raw)
+            if field != "source": target["expressions"][field] = expression(raw)
+    for kind, name, body in source_blocks(sources[outputs_path]):
+        control["module"]["outputs"][name] = {"expression": expression(attributes(body)["value"])}
+    for kind, name, body in source_blocks(sources["infra/opentofu/modules/control-plane/main.tf"]):
+        control["module"]["resources"].append({"address": name, "expressions": {
+            key: expression(value) for key, value in attributes(body).items()}})
     for kind, name, body in source_blocks(sources["infra/opentofu/modules/runtime-iam/promotion.tf"]):
         fields = attributes(body)
         call["module"]["resources"].append({"address": name, "count_expression": expression(fields["count"]),
             "expressions": {key: expression(value) for key, value in fields.items() if key != "count"}})
     inputs = {"canary_release_id": "r1", "canary_trusted_principal_arn": principal, "canary_storage_enabled": True,
-              "shared_outputs": {"account_id": account, "control_table_arn": table}}
+              "shared_outputs": {"account_id": account}}
     trust = {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": principal},
         "Action": "sts:AssumeRole", "Condition": {"StringEquals": {"sts:RoleSessionName": "promotion-fence-r1"}}}]}
     statements = []
@@ -638,17 +658,20 @@ def fence_projection_case(*, probe=False):
     policy = {"Version": "2012-10-17", "Statement": statements}
     name = "cnesdata-prod-promotion-fence-operator"
     role = {"name": name, "arn": f"arn:aws:iam::{account}:role/{name}", "id": name, "unique_id": "AROAORIGINAL",
-            "assume_role_policy": c.canonical(trust).decode(), "max_session_duration": 3600, "tags": {"ReleaseId": "r1"}}
+            "assume_role_policy": c.canonical(trust).decode(), "max_session_duration": 3600, "tags": {"ReleaseId": "r1"},
+            "tags_all": {"ReleaseId": "r1", **FENCE_PROVIDER_DEFAULT_TAGS}}
     inline = {"name": name + "-gate", "role": name, "policy": c.canonical(policy).decode()}
-    resources = {role_address: role, policy_address: inline}
+    resources = {role_address: role, policy_address: inline,
+                 table_address: {"arn": table, "name": "cnesdata-prod-control-plane"}}
     plan = {"variables": {key: {"value": value} for key, value in inputs.items()},
-            "configuration": {"root_module": {"module_calls": {"runtime_iam": call}, "resources": []}},
+            "configuration": {"root_module": {"module_calls": {"runtime_iam": call, "control_plane": control}, "resources": []}},
             "resource_changes": [{"address": address, "mode": "managed", "type": address.split(".")[2],
                 "change": {"actions": ["no-op"], "before": value, "after": value, "after_unknown": {}}} for address, value in resources.items()]}
     state = symbolic_state(resources) | {"version": 4, "lineage": "original-lineage", "serial": 2}
     old_readbacks = [{"service": "iam", "operation": "get_role", "observed": {"Role": {
         "RoleName": name, "Arn": role["arn"], "RoleId": role["unique_id"], "AssumeRolePolicyDocument": trust,
-        "MaxSessionDuration": 3600, "Tags": [{"Key": "ReleaseId", "Value": "r1"}]}}},
+        "MaxSessionDuration": 3600, "Tags": [{"Key": "ReleaseId", "Value": "r1"}]
+        + [{"Key": key, "Value": value} for key, value in FENCE_PROVIDER_DEFAULT_TAGS.items()]}}},
         {"service": "iam", "operation": "get_role_policy", "observed": {"RoleName": name, "PolicyName": name + "-gate", "PolicyDocument": policy}}]
     for row in old_readbacks: row["sha256"] = c.sha(c.canonical(row["observed"]))
     return plan, inputs, state, sources, old_readbacks

@@ -637,6 +637,21 @@ def _fence_state(value):
     c.digest(value["state_sha256"])
 
 
+def iam_tags(value):
+    """Args: IAM Tags list. Returns: Key -> Value, or None for any other shape."""
+    if type(value) is not list or not all(type(item) is dict and set(item) == {"Key", "Value"}
+                                          and type(item["Key"]) is str and type(item["Value"]) is str for item in value):
+        return None
+    tags = {item["Key"]: item["Value"] for item in value}
+    return tags if len(tags) == len(value) else None
+
+
+def _release_tag(value):
+    # IAM also returns the provider default_tags; only ReleaseId binds the fence role (owner decision 2026-12-05).
+    tags = iam_tags(value)
+    return tags.get("ReleaseId") if tags is not None else None
+
+
 def _fence_readback_document(value, role, preparation):
     from email.utils import parsedate_to_datetime
     c.require(value["proof_kind"] == "iam-readback-and-evaluation" and type(value["readbacks"]) is list
@@ -675,8 +690,9 @@ def _fence_readback_document(value, role, preparation):
                 c.closed(body, "Role")
                 item = body["Role"]
                 expected = {"RoleName": role["role_name"], "Arn": role["role_arn"], "RoleId": role["role_id"], "MaxSessionDuration": 3600,
-                            "AssumeRolePolicyDocument": role["trust"], "Tags": [{"Key": "ReleaseId", "Value": role["release_id"]}]}
-                c.require(set(expected) <= set(item) <= set(expected) | {"Path", "CreateDate", "Description", "RoleLastUsed"}
+                            "AssumeRolePolicyDocument": role["trust"]}
+                c.require(set(expected) | {"Tags"} <= set(item) <= set(expected) | {"Tags", "Path", "CreateDate", "Description", "RoleLastUsed"}
+                          and _release_tag(item["Tags"]) == role["release_id"]
                           and all(c.canonical(item[key]) == c.canonical(expected[key]) for key in expected), "fence original role projection")
             elif operation == "get_role_policy":
                 c.require(body == {"RoleName": role["role_name"], "PolicyName": role["policy_name"], "PolicyDocument": role["policy"]}, "fence original policy readback")
@@ -947,7 +963,7 @@ def validate_fence_prepared_package(files, *, owner, fragment, activation_sha256
     native_role, native_policy = observed["get_role"]["Role"], observed["get_role_policy"]
     c.require(native_role["Arn"] == role["role_arn"] and native_role["RoleId"] == role["role_id"]
               and native_role["MaxSessionDuration"] == role["max_session_duration"] and not native_role.get("PermissionsBoundary")
-              and native_role["Tags"] == [{"Key": "ReleaseId", "Value": old["canary_id"]}]
+              and _release_tag(native_role.get("Tags")) == old["canary_id"]
               and c.canonical(native_role["AssumeRolePolicyDocument"]) == c.canonical(role["trust"])
               and native_policy["PolicyName"] == role["policy_name"]
               and c.canonical(native_policy["PolicyDocument"]) == c.canonical(role["policy"])
