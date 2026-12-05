@@ -16,6 +16,8 @@ RUNTIME_SOURCE = (ROOT / "tools/cnesdata_delivery/lifecycle_runtime.py").read_te
 GATE_WORKFLOW = (ROOT / ".github/workflows/reusable-cnesdata-infra-plan-gate.yml").read_text(encoding="utf-8")
 CREDENTIALS = "Repeat source gate then request exact OIDC role"
 WAIT_STEP = "Wait for the stage-open marker without credentials"
+PAYLOAD_STEP = "Wait for producer payloads before any AWS call"
+EXECUTE = "Execute under CAS watchdog and verify final publication"
 
 
 def _module(replace=None):
@@ -99,7 +101,8 @@ def oracle_first_job_running(module, monkeypatch):
 
 def oracle_order(text):
     names = [step.get("name") for step in yaml.safe_load(text)["jobs"]["execute"]["steps"]]
-    return names.index(WAIT_STEP) < names.index(CREDENTIALS)
+    return (all(name in names for name in (WAIT_STEP, CREDENTIALS, PAYLOAD_STEP, EXECUTE))
+            and names.index(WAIT_STEP) < names.index(CREDENTIALS) < names.index(PAYLOAD_STEP) < names.index(EXECUTE))
 
 
 def test_linha_de_base_satisfaz_todos_os_oraculos(monkeypatch):
@@ -111,6 +114,16 @@ def test_linha_de_base_satisfaz_todos_os_oraculos(monkeypatch):
 def test_mutante_credenciais_antes_da_checagem_e_pego():
     swapped = GATE_WORKFLOW.replace(WAIT_STEP, "Moved").replace(CREDENTIALS, WAIT_STEP).replace("Moved", CREDENTIALS)
     assert swapped != GATE_WORKFLOW and not oracle_order(swapped)
+
+
+def test_mutante_execucao_antes_da_espera_dos_payloads_e_pego():
+    swapped = GATE_WORKFLOW.replace(PAYLOAD_STEP, "Moved").replace(EXECUTE, PAYLOAD_STEP).replace("Moved", EXECUTE)
+    assert swapped != GATE_WORKFLOW and not oracle_order(swapped)
+
+
+def test_mutante_sem_espera_dos_payloads_e_pego():
+    removed = GATE_WORKFLOW.replace(PAYLOAD_STEP, "Renamed payload step")
+    assert removed != GATE_WORKFLOW and not oracle_order(removed)
 
 
 @pytest.mark.parametrize("old, new", [

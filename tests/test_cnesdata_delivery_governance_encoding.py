@@ -134,7 +134,10 @@ def test_espera_de_estagio_le_a_governanca_gz64(monkeypatch, tmp_path):
                         or pins.producers)
     monkeypatch.setenv("CNESDATA_DELIVERY_GOVERNANCE", gz64(c.canonical(DOCUMENT)).decode())
     stage_wait.main()
-    assert seen == [DOCUMENT, DOCUMENT]
+    assert seen == [DOCUMENT]
+    monkeypatch.setenv("STAGE_OPEN_OWNER_SHA256", "4" * 64)
+    stage_wait.main("payloads")
+    assert seen == [DOCUMENT, DOCUMENT, DOCUMENT]
 
 
 def test_signing_gate_le_a_governanca_gz64_e_segue_para_o_contexto(monkeypatch):
