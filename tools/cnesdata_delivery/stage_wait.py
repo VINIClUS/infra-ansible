@@ -1,7 +1,9 @@
 """Credential-free wait for the stage-open marker, and the keeper-side publication of it (E1, DD-2)."""
 import functools
+import http.client
 import os
 import time
+import urllib.error
 
 from tools.cnesdata_delivery import contract as c
 
@@ -55,6 +57,22 @@ def require_rate_limit(api):
 
 def _pause(seconds):
     time.sleep(seconds)
+
+
+def _transient(error):
+    """Transport failure of a credential-free read (DNS, connect, reset, timeout); an HTTP status never is one."""
+    return isinstance(error, (OSError, http.client.HTTPException)) and not isinstance(error, urllib.error.HTTPError)
+
+
+def _poll(read):
+    """One credential-free poll: a transient transport failure is a missed poll (None), anything else propagates."""
+    try:
+        return read()
+    except Exception as error:
+        if not _transient(error):
+            raise
+        print(f"stage_wait=transient_network kind={type(error).__name__}", flush=True)
+        return None
 
 
 def settled(listing, key, message):
@@ -141,7 +159,7 @@ def wait_for_stage(api, run, *, job, stage, windows, clock=time.time, sleep=time
     ceiling = wait_ceiling(stage, windows)
     started = clock()
     while True:
-        index = _marker(api, run, job, stage=stage, now=int(clock()))
+        index = _poll(lambda: _marker(api, run, job, stage=stage, now=int(clock())))
         if index is not None:
             return index
         c.require(clock() - started < ceiling, f"stage_wait=ceiling stage={stage} seconds={ceiling}")
@@ -196,18 +214,24 @@ def wait_for_payloads(api, run, *, producers, ceiling, plan_inputs=None, clock=t
     plan-inputs artifact) is listed, then decide with payload_publication over one jobs listing per poll (conditional
     GETs on both). plan_inputs is (artifact name, own job start seconds) or None."""
     started = clock()
-    path = f"{_root()}/runs/{run['id']}/artifacts?per_page=100&page=1"
     while True:
-        listing = settled_read(lambda: api.read_conditional(path), "artifacts", "complete payload publication inventory")
-        listed = {item["name"] for item in listing["artifacts"]}
-        if all("lifecycle-" + producer["step"] in listed for producer in producers) and plan_inputs_present(listing["artifacts"], plan_inputs):
-            jobs = _jobs_by_name(api, run) if producers else {}
-            published = [payload_publication(jobs.get(producer["name"]), listing["artifacts"], producer["step"])
-                         for producer in producers]
-            if all(item is not None for item in published):
-                return
+        if _poll(lambda: _payloads_published(api, run, producers, plan_inputs)):
+            return
         c.require(clock() - started < ceiling, f"stage_wait=ceiling payloads seconds={ceiling}")
         sleep(POLL_SECONDS)
+
+
+def _payloads_published(api, run, producers, plan_inputs):
+    path = f"{_root()}/runs/{run['id']}/artifacts?per_page=100&page=1"
+    listing = settled_read(lambda: api.read_conditional(path), "artifacts", "complete payload publication inventory")
+    listed = {item["name"] for item in listing["artifacts"]}
+    if not (all("lifecycle-" + producer["step"] in listed for producer in producers)
+            and plan_inputs_present(listing["artifacts"], plan_inputs)):
+        return False
+    jobs = _jobs_by_name(api, run) if producers else {}
+    published = [payload_publication(jobs.get(producer["name"]), listing["artifacts"], producer["step"])
+                 for producer in producers]
+    return all(item is not None for item in published)
 
 
 KEEPER_POLL_SECONDS = 5
