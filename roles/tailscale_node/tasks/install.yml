@@ -4,6 +4,12 @@
     tailscale_node_repo_url: >-
       https://pkgs.tailscale.com/{{ tailscale_node_apt_channel }}/{{ ansible_facts.distribution | lower }}
 
+- name: Derive the one-line apt source
+  ansible.builtin.set_fact:
+    tailscale_node_source_line: >-
+      deb [signed-by={{ tailscale_node_keyring_path }}] {{ tailscale_node_repo_url }}
+      {{ ansible_facts.distribution_release }} main
+
 - name: Install the Tailscale archive keyring
   ansible.builtin.get_url:
     url: "{{ tailscale_node_repo_url }}/{{ ansible_facts.distribution_release }}.noarmor.gpg"
@@ -14,9 +20,8 @@
 
 - name: Install the Tailscale apt source
   ansible.builtin.copy:
-    content: >-
-      deb [signed-by={{ tailscale_node_keyring_path }}] {{ tailscale_node_repo_url }}
-      {{ ansible_facts.distribution_release }} main{{ '\n' }}
+    content: |
+      {{ tailscale_node_source_line }}
     dest: "{{ tailscale_node_source_path }}"
     owner: root
     group: root

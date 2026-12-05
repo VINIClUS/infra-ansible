@@ -321,3 +321,32 @@ def test_missing_https_certificates_fail_before_serving(tmp_path):
     assert result.returncode != 0
     assert "HTTPS" in out(result)
     assert not any(argv[0] == "serve" for argv in lab.argvs())
+
+
+def test_apt_source_is_one_line_ending_in_a_real_newline(tmp_path):
+    install = load("tasks/install.yml")
+    wanted = [task for task in install if "ansible.builtin.set_fact" in task or "ansible.builtin.copy" in task]
+    assert len(wanted) == 3
+    for task in wanted:
+        task.pop("register", None)
+        if "ansible.builtin.copy" in task:
+            task["ansible.builtin.copy"].pop("owner")
+            task["ansible.builtin.copy"].pop("group")
+    tasks_file = tmp_path / "source.yml"
+    tasks_file.write_text(yaml.safe_dump(wanted, sort_keys=False), encoding="utf-8")
+    dest = tmp_path / "tailscale.list"
+    facts = {"distribution": "Ubuntu", "distribution_release": "resolute"}
+    lab = Lab(tmp_path, NEEDS_LOGIN)
+    result = lab.run(
+        f"    - ansible.builtin.include_tasks: {tasks_file}\n",
+        auth_key=None,
+        ansible_facts=facts,
+        tailscale_node_source_path=str(dest),
+        tailscale_node_keyring_path="/usr/share/keyrings/tailscale-archive-keyring.gpg",
+        tailscale_node_apt_channel="stable",
+    )
+    assert result.returncode == 0, out(result)
+    assert dest.read_bytes() == (
+        b"deb [signed-by=/usr/share/keyrings/tailscale-archive-keyring.gpg] "
+        b"https://pkgs.tailscale.com/stable/ubuntu resolute main\n"
+    )
