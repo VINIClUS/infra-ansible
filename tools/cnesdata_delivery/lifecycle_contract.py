@@ -693,7 +693,8 @@ def _fence_readback_document(value, role, preparation):
                             "AssumeRolePolicyDocument": role["trust"]}
                 c.require(set(expected) | {"Tags"} <= set(item) <= set(expected) | {"Tags", "Path", "CreateDate", "Description", "RoleLastUsed"}
                           and _release_tag(item["Tags"]) == role["release_id"]
-                          and all(c.canonical(item[key]) == c.canonical(expected[key]) for key in expected), "fence original role projection")
+                          and all(c.canonical(_iam_role_field(key, item[key])) == c.canonical(_iam_role_field(key, expected[key]))
+                                  for key in expected), "fence original role projection")
             elif operation == "get_role_policy":
                 c.require(body == {"RoleName": role["role_name"], "PolicyName": role["policy_name"], "PolicyDocument": role["policy"]}, "fence original policy readback")
             else:
@@ -964,7 +965,7 @@ def validate_fence_prepared_package(files, *, owner, fragment, activation_sha256
     c.require(native_role["Arn"] == role["role_arn"] and native_role["RoleId"] == role["role_id"]
               and native_role["MaxSessionDuration"] == role["max_session_duration"] and not native_role.get("PermissionsBoundary")
               and _release_tag(native_role.get("Tags")) == old["canary_id"]
-              and c.canonical(native_role["AssumeRolePolicyDocument"]) == c.canonical(role["trust"])
+              and c.canonical(c._iam_document(native_role["AssumeRolePolicyDocument"])) == c.canonical(c._iam_document(role["trust"]))
               and native_policy["PolicyName"] == role["policy_name"]
               and c.canonical(native_policy["PolicyDocument"]) == c.canonical(role["policy"])
               and original_plan["phase_a_inputs"]["canary_trusted_principal_arn"] == fragment["application_role_arn"],
@@ -1972,7 +1973,7 @@ def mode_readback_expected(resources, account):
     return expected
 
 
-def _mode_role_field(key, value):
+def _iam_role_field(key, value):
     # IAM GetRole returns a single-element trust policy array as a scalar.
     return c._iam_document(value) if key == "AssumeRolePolicyDocument" else value
 
@@ -1980,7 +1981,7 @@ def _mode_role_field(key, value):
 def mode_observed_role(observed, role, attributes):
     """Args: observed get_role, state-derived Role fields, applied role attributes. Returns: observed. Raises: ValueError."""
     c.require(type(observed) is dict and set(observed) == {"Role"} and type(observed["Role"]) is dict
-              and all(_mode_role_field(key, observed["Role"].get(key)) == _mode_role_field(key, value)
+              and all(_iam_role_field(key, observed["Role"].get(key)) == _iam_role_field(key, value)
                       for key, value in role.items())
               and observed["Role"].get("RoleId") == attributes.get("unique_id")
               and observed["Role"].get("Path") == attributes.get("path"), "mode output role identity")

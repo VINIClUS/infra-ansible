@@ -2918,6 +2918,9 @@ def _current_fence_projection_case(mutation=None, serial=2, *, probe=False):
     if mutation in tags_all:
         plan["resource_changes"][0]["change"]["after"]["tags_all"].update(tags_all[mutation])
         state["resources"][0]["instances"][0]["attributes"]["tags_all"].update(tags_all[mutation])
+    if mutation == "state-no-tags-all":
+        plan["resource_changes"][0]["change"]["after"].pop("tags_all")
+        state["resources"][0]["instances"][0]["attributes"].pop("tags_all")
     for row in readbacks: row["sha256"] = c.sha(c.canonical(row["observed"]))
     ref = carrier["origin"]
     historical = {"envelope": envelope, "checkpoint": old_checkpoint, "predecessor_reference": ref}

@@ -1,4 +1,6 @@
 """X21: fence readers accept the provider default tags IAM returns and read the control table from the applied state."""
+import copy
+
 import pytest
 
 from test_cnesdata_application_gate import _current_fence_projection_case, _fence_contract_case
@@ -25,7 +27,7 @@ def test_projecao_do_fence_aceita_as_tags_padrao_do_provedor_iguais_ao_tags_all_
     assert measured["role"]["tags"] == {"ReleaseId": "r1"}
 
 
-@pytest.mark.parametrize("mutation", ["state-tags-all", "state-tag-extra", "state-release-tag"])
+@pytest.mark.parametrize("mutation", ["state-tags-all", "state-tag-extra", "state-release-tag", "state-no-tags-all"])
 def test_projecao_do_fence_recusa_tags_do_iam_diferentes_do_tags_all_aplicado(mutation):
     with pytest.raises(ValueError, match="^fence original/current applied role projection$"):
         lr.fence_current_role_projection(**_current_fence_projection_case(mutation))
@@ -60,3 +62,27 @@ def test_tabela_de_controle_vem_do_estado_aplicado():
 def test_tabela_de_controle_ausente_do_estado_aplicado_e_recusada(resources):
     with pytest.raises(ValueError, match="^fence applied control-plane table$"):
         lr.applied_control_table_arn(_state(resources))
+
+
+def _fence_trust_principal(payloads, principal):
+    for round in payloads["fence-readbacks.json"]["readbacks"]:
+        role = next(item for item in round["observations"] if item["operation"] == "get_role")["response"]["Role"]
+        role["AssumeRolePolicyDocument"] = copy.deepcopy(role["AssumeRolePolicyDocument"])
+        role["AssumeRolePolicyDocument"]["Statement"][0]["Principal"]["AWS"] = principal
+
+
+def test_pacote_do_fence_compara_o_trust_lido_pela_forma_do_iam():
+    payloads, _, kwargs, encode = _fence_contract_case()
+    arn = payloads["fence-role.json"]["trust"]["Statement"][0]["Principal"]["AWS"]
+    _fence_trust_principal(payloads, [arn])
+    files, originals = encode()
+    assert lc.validate_fence_prepared_package(files, originals=originals, **kwargs)["outcome"] == "observed"
+
+
+def test_pacote_do_fence_recusa_trust_lido_com_outro_principal_mesmo_em_lista():
+    payloads, _, kwargs, encode = _fence_contract_case()
+    arn = payloads["fence-role.json"]["trust"]["Statement"][0]["Principal"]["AWS"]
+    _fence_trust_principal(payloads, [arn + "-other"])
+    files, originals = encode()
+    with pytest.raises(ValueError, match="^fence original role projection$"):
+        lc.validate_fence_prepared_package(files, originals=originals, **kwargs)

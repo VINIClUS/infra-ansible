@@ -498,8 +498,9 @@ def fence_current_role_projection(*, plan_raw, inputs_raw, state_raw, sources, o
     old_role = observed["get_role"]["Role"]
     c.require(not old_role.get("PermissionsBoundary") and old_role["Arn"] == role["arn"]
               and old_role["RoleId"] == role["unique_id"] and old_role["MaxSessionDuration"] == role["max_session_duration"] == 3600
-              and c.canonical(old_role["AssumeRolePolicyDocument"]) == c.canonical(c.loads(role["assume_role_policy"].encode()))
-              and lc.iam_tags(old_role.get("Tags")) == role.get("tags_all")
+              and c.canonical(c._iam_document(old_role["AssumeRolePolicyDocument"]))
+              == c.canonical(c._iam_document(c.loads(role["assume_role_policy"].encode())))
+              and type(role.get("tags_all")) is dict and lc.iam_tags(old_role.get("Tags")) == role["tags_all"]
               and role["tags_all"].get("ReleaseId") == release["canary_id"]
               and role["tags"] == {"ReleaseId": release["canary_id"]}
               and c.canonical(observed["get_role_policy"]["PolicyDocument"]) == c.canonical(resolver.policy(policy_address)), "fence original/current applied role projection")
