@@ -1,0 +1,40 @@
+# Managed by the infra-ansible executor_service role; local edits are overwritten.
+name: {{ executor_service_project_name | tojson }}
+
+services:
+  executor:
+    image: {{ executor_service_image | tojson }}
+    restart: unless-stopped
+    user: "{{ executor_service_uid | int }}:{{ executor_service_gid | int }}"
+    read_only: true
+    tmpfs:
+      - "/tmp:rw,noexec,nosuid,nodev,size={{ executor_service_tmpfs_size }}"
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    mem_limit: {{ executor_service_memory_limit | tojson }}
+    cpus: {{ executor_service_cpus | tojson }}
+    pids_limit: {{ executor_service_pids_limit | int }}
+    stop_grace_period: 30s
+    ports:
+      - "127.0.0.1:{{ executor_service_port | int }}:4788"
+    environment:
+      EXECUTOR_WEB_BASE_URL: {{ executor_service_web_base_url | tojson }}
+      EXECUTOR_ALLOW_LOCAL_NETWORK: "false"
+    volumes:
+      - type: bind
+        source: {{ executor_service_data_dir | tojson }}
+        target: /data
+    networks:
+      - executor
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+networks:
+  executor:
+    name: {{ executor_service_project_name | tojson }}
+    driver: bridge
