@@ -1,89 +1,134 @@
 # infra-ansible
 
-## Objetivo
+Codigo Ansible reutilizavel para configurar e operar a infraestrutura: hosts
+Proxmox, containers LXC, proxy de borda, DNS e Access na Cloudflare, Authentik,
+Proxmox MCP, runners do GitHub Actions, backups e monitoramento.
 
-Este repositorio contem codigo Ansible generico para operar a infraestrutura:
+Este repositorio guarda **somente codigo e contratos**. O inventario real, os
+IPs e os segredos ficam em outros lugares (veja abaixo), entao o conteudo daqui
+pode ser lido e revisado sem expor nada sensivel.
 
-- baseline de servidores;
-- hardening SSH;
-- usuarios e sudo;
-- firewall;
-- backup;
-- monitoramento;
-- provisionamento Proxmox;
-- integracao com bootstraps externos;
-- validacoes operacionais.
+## Como ele se encaixa
 
-## Limites
+| Repositorio / servico | Responsabilidade |
+|---|---|
+| `packer-proxmox-templates` | Constroi os templates de VM no Proxmox |
+| **`infra-ansible`** (este) | Configura e orquestra a infraestrutura a partir desses templates |
+| `infra-ansible-inventory` | Inventario privado: hosts, IPs e referencias a segredos |
+| `esus-pec-bootstrap`, `sus-siha-bootstrap` | Automacao especifica do e-SUS PEC e do SIHA |
+| Infisical | Cofre de segredos, lido em tempo de execucao |
+| MinIO | Artefatos, backups e evidencias de validacao |
 
-- Nao manter inventario real de producao neste repositorio.
-- Nao manter segredos, IPs sensiveis ou vault real neste repositorio.
-- Usar exemplos em `inventories/example` e `docs`.
-- Nao duplicar logica interna dos repos `esus-pec-bootstrap` e
-  `sus-siha-bootstrap`; integra-los por versao, tag ou commit.
-- Tratar `packer-proxmox-templates` como fonte dos templates Proxmox/Packer.
+Mais detalhes em [`docs/architecture.md`](docs/architecture.md).
 
-## Segredos e buckets
+## Estrutura
 
-- Infisical e o vault primario.
-- MinIO e o destino operacional para artefatos, backups e evidencias.
-- Este repositorio guarda contratos, paths e nomes de chaves, nunca valores.
-- Tokens e access keys devem vir do runtime seguro ou do inventory privado.
-
-## Validacao
-
-Sempre que criar ou alterar Ansible:
-
-- rodar `yamllint` se disponivel;
-- rodar `ansible-lint` se disponivel;
-- rodar `ansible-playbook --syntax-check` quando houver inventario de exemplo;
-- rodar o validador local do scaffold.
-
-```powershell
-rtk powershell -NoProfile -ExecutionPolicy Bypass -File tests\Validate-InfraAnsibleScaffold.ps1
-rtk powershell -NoProfile -ExecutionPolicy Bypass -File tests\Validate-AnsibleContainer.ps1
+```text
+playbooks/              pontos de entrada (um playbook por fluxo)
+roles/                  roles reutilizaveis, cada uma com seu README
+inventories/example/    inventario de exemplo, sem dados reais
+tools/ansible/          container com Ansible e launcher integrado ao Infisical
+tools/deploy/           deployers de producao usados pelo CI
+tools/github/           configuracao de seguranca do repositorio no GitHub
+tools/release/          geracao do manifesto de release
+tests/                  testes pytest e validadores PowerShell
+docs/                   arquitetura e politica de seguranca
 ```
 
-Para usar Ansible sem instalar no host, construa o container local:
+## Primeiros passos
 
-```powershell
-rtk docker build -t infra-ansible-tools:local -f tools\ansible\Dockerfile .
+Voce nao precisa instalar Ansible na sua maquina: o repositorio traz um
+container com Ansible, `ansible-lint`, `yamllint` e a CLI do Infisical.
+
+1. Construa o container:
+
+   ```powershell
+   docker build -t infra-ansible-tools:local -f tools\ansible\Dockerfile .
+   ```
+
+2. Copie `.env.example` para `.env` e preencha as credenciais da Machine
+   Identity do Infisical. O `.env` nunca vai para o git.
+
+3. Rode um playbook com `tools/ansible/Invoke-InfisicalAnsible.ps1`. Ele busca
+   somente os segredos pedidos, entrega ao Ansible e descarta as credenciais
+   do Infisical antes de executar. Exemplos completos em
+   [`tools/ansible/README.md`](tools/ansible/README.md).
+
+## Testes e validacao
+
+Os mesmos checks que o CI roda em cada pull request:
+
+```bash
+python -m pytest -q
+yamllint .
+ansible-lint .
+ansible-inventory -i inventories/example/hosts.yml --list
+ansible-playbook -i inventories/example/hosts.yml playbooks/site.yml --syntax-check
 ```
 
-## Publicacao Authentik e Proxmox MCP
+Ha tambem validadores PowerShell para a estrutura do repositorio e para o
+container:
 
-O fluxo publico e fail-closed e does not deploy por padrao. Os defaults dos
-servicos, do DNS e de `docker_ingress_allowlist` ficam desabilitados e os
-servicos escutam em loopback. O inventory privado deve fornecer os IPs
-reservados e habilitar cada contrato explicitamente.
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tests\Validate-InfraAnsibleScaffold.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File tests\Validate-AnsibleContainer.ps1
+```
 
-A ordem operacional e:
+Depois de um merge em `main`, o CI valida novamente e publica a revisao em
+producao por um runner self-hosted.
 
-1. reconciliar cada LXC dedicado com `playbooks/proxmox-mcp-service.yml` e
-   `playbooks/authentik-service.yml`; cada play aplica
-   `docker_ingress_allowlist` antes do servico e aceita somente o IPv4 do edge
-   na porta 3100 ou 9000;
-2. reconciliar `playbooks/edge-proxy-route.yml`, fornecendo
-   `CLOUDFLARE_ORIGIN_CA_CERT` e `CLOUDFLARE_ORIGIN_CA_KEY` pelo ambiente seguro
-   quando Authentik ou MCP estiver habilitado;
-3. reconciliar `playbooks/cloudflare-dns-records.yml` em localhost com
-   `CLOUDFLARE_API_TOKEN`; account ID, zone ID, and target IPv4 pertencem
-   somente ao inventory privado.
+## Seguro por padrao
 
-Use sempre um `--limit` exato nos plays de servico e apenas a tag declarada no
-playbook dedicado. O role DNS nao remove nem sobrescreve conflitos, e o role de
-edge valida SANs e `nginx -t` antes de recarregar Nginx.
+Quase tudo aqui comeca **desligado**. Roles que alteram infraestrutura real so
+fazem algo quando o inventario privado as habilita explicitamente, e os
+playbooks correspondentes exigem um `--limit` exato e uma tag dedicada. Nenhum
+segredo e gravado no repositorio; ele registra apenas nomes de chaves e
+caminhos. A politica completa esta em [`docs/safety.md`](docs/safety.md).
+
+## Publicacao do Authentik e do Proxmox MCP
+
+O fluxo e fail-closed e does not deploy por padrao: servicos, DNS e
+`docker_ingress_allowlist` vem desabilitados, e os servicos escutam somente em
+loopback. O inventario privado fornece os IPs reservados e habilita cada parte.
+
+Com tudo habilitado, a ordem e:
+
+1. **Servicos.** Configure cada LXC dedicado com
+   `playbooks/proxmox-mcp-service.yml` e `playbooks/authentik-service.yml`.
+   Cada um aplica `docker_ingress_allowlist` antes de subir o servico, liberando
+   apenas o IPv4 do proxy de borda na porta 3100 (MCP) ou 9000 (Authentik).
+2. **Proxy de borda.** Rode `playbooks/edge-proxy-route.yml`, com
+   `CLOUDFLARE_ORIGIN_CA_CERT` e `CLOUDFLARE_ORIGIN_CA_KEY` vindos do ambiente
+   seguro. O role confere os SANs do certificado e roda `nginx -t` antes de
+   recarregar o Nginx.
+3. **DNS.** Rode `playbooks/cloudflare-dns-records.yml` em localhost com
+   `CLOUDFLARE_API_TOKEN`. Os valores de account ID, zone ID, and target IPv4
+   ficam somente no inventario privado. O role nunca remove nem sobrescreve
+   registros conflitantes.
+
+Nos playbooks de servico, use sempre um `--limit` exato e apenas a tag
+declarada no proprio playbook.
 
 ## Politica de LXC existente e capacidade
 
-`playbooks/proxmox-lxc-policy.yml` reconcilia somente `onboot` e `protection`
-em LXCs existentes depois de validar VMID, node, hostname, tipo,
-`unprivileged=1` e o digest atual. O PUT leva o digest lido e somente os dois
-campos aprovados; nao ha caminho de criacao, remocao, start, stop ou recriacao.
-O catalogo de exemplo registra a politica desejada do CT 401, mas sua ativacao
-permanece desabilitada.
+- `playbooks/proxmox-lxc-policy.yml` ajusta apenas `onboot` e `protection` em
+  LXCs que ja existem. Antes, confere VMID, node, hostname, tipo,
+  `unprivileged=1` e o digest atual da configuracao. Nao cria, remove, liga,
+  desliga nem recria containers. O catalogo de exemplo descreve a politica do
+  CT 401, mas ela continua desabilitada.
+- `playbooks/proxmox-storage-capacity.yml` apenas le o uso do pool `rpool`:
+  avisa a partir de 85% e falha a partir de 90%. O resumo nao inclui respostas
+  brutas, bytes, host da API nem credenciais.
 
-`playbooks/proxmox-storage-capacity.yml` faz apenas GET do status de `rpool`,
-avisa em 85% e falha em 90%. O resumo omite resposta bruta, contagens de bytes,
-host da API e credenciais. Ambos os plays exigem `--limit localhost` e somente
-a tag homonima.
+Os dois exigem `--limit localhost` e somente a tag com o mesmo nome do
+playbook.
+
+## Mais documentacao
+
+- [`docs/architecture.md`](docs/architecture.md): limites entre repositorios e
+  fluxo de segredos.
+- [`docs/safety.md`](docs/safety.md): regras de seguranca e de producao.
+- `roles/<nome>/README.md`: variaveis e comportamento de cada role.
+- [`tools/ansible/README.md`](tools/ansible/README.md) e
+  [`tools/github/README.md`](tools/github/README.md): ferramentas auxiliares.
+- [`AGENTS.md`](AGENTS.md): regras para contribuicoes e agentes de IA.
