@@ -9,8 +9,9 @@ import types
 import zipfile
 from email.utils import formatdate
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
-from tools.cnesdata_delivery import contract as c, runtime
+from tools.cnesdata_delivery import contract as c, drift_catalog, runtime
 from tools.cnesdata_delivery.provenance import BASE_CHECKS, GitHub
 from fixtures.cnesdata_plan import packet
 
@@ -23,6 +24,10 @@ class Chain:
         self.commands = []
         self.now = int(time.time()) - 1
         self.purpose = purpose
+        self.handoff_edit = lambda document: document
+        self.handoff_bytes_edit = lambda raw: raw
+        self.report_edit = lambda measurement: measurement
+        self.governance_edit = lambda governance: governance
         self.expires = c.utc(self.now + 3600)
         envelope, self.plan_files, baseline = packet()
         cost = envelope["plan"]["cost"]
@@ -39,7 +44,9 @@ class Chain:
         measured["measurement"]["manifest_sha256"] = cost["manifest_sha256"]
         cost["evidence_sha256"] = c.sha(c.canonical(measured))
         self.gov = {"authority": "infra-ansible#28/6715994616+6716076093+6716241666+6716490764+6716699477+6718141241+6718506538",
-                    "activation_enabled": True, "region": "us-east-2", "account_id": "111122223333",
+                    "activation_enabled": True, "region": "us-east-2", "account_id": "111122223333", "report_hmac_key": "5a" * 32,
+                    "stage_windows": {"phase-b": 360, "api": 180, "static": 180, "unit": 180, "phase-c-recovery": 330,
+                                      "phase-c-audit": 330, "final": 90}, "fixed_deadline_seconds": 2070,
                     "roles": {"plan": "arn:aws:iam::111122223333:role/plan", "deploy": "arn:aws:iam::111122223333:role/deploy"},
                     "gate_shas": {"plan": "b" * 40, "deploy": "c" * 40}, "baseline": baseline, "cost": cost,
                     "dependencies": baseline["dependencies"], "required_checks": ["source-ci"],
@@ -47,17 +54,16 @@ class Chain:
                     "evidence_bucket": "synthetic-evidence", "evidence_kms_key_arn": "arn:aws:kms:us-east-2:111122223333:key/evidence",
                     "evidence_prefix": "cnesdata/prod/evidence", "product_inputs": {},
                     "contract_sha256": c.sha(b"immutable authority fixture"),
-                    "drift_matrix": {"matrix_version": 1, "source_sha": "a" * 40, "purpose": purpose, "before": [], "after": []}}
+                    "drift_matrix": self.empty_matrix()}
         if compact_names:
             self.gov.update(evidence_bucket="evi", evidence_prefix="cnesdata/prod/e")
-        self.gov["readbacks"] = [{"service": "dynamodb", "operation": "describe_table", "parameters": {"TableName": "fixture"},
-                                  "expected_sha256": c.sha(c.canonical({"Table": {"Status": "ACTIVE"}}))}]
+        self.gov["readbacks"] = {"before": [], "after": []}
         self.gov["proof_producers"] = [{"repository": "VINIClUS/infra-ansible", "workflow_path": ".github/workflows/proof.yml", "workflow_sha": "e" * 40}]
-        self.gov["caller_allowlist"] = [{"repository": c.REPOSITORY, "ref": "refs/heads/develop", "source_ref": "a" * 40,
+        self.gov["caller_allowlist"] = [{"repository": c.REPOSITORY, "ref": "refs/heads/main", "source_ref": "a" * 40,
                                         "workflow_ref": f"{c.REPOSITORY}/.github/workflows/infra-{role}.yml@" + "a" * 40}
                                        for role in ("plan", "apply")]
         self.gov["artifact_purposes"] = sorted({"backend", "policy", "cost", "drift", "shared-outputs", "toolchain"})
-        self.gov["artifact_references"] = {purpose: self.add_artifact(200 + index, {"facts.json": b'{"facts":"measured"}\n'}, f".github/workflows/{purpose}.yml")
+        self.gov["artifact_references"] = {purpose: self.add_artifact(200 + index, {"facts.json": b'{"facts":"measured"}\n'}, f"w/{purpose[:1]}.yml")
                                            for index, purpose in enumerate(self.gov["artifact_purposes"])}
         self.gov["baseline_artifacts"] = [{"purpose": purpose, "reference": self.gov["artifact_references"][purpose]}
                                           for purpose in self.gov["artifact_purposes"]]
@@ -86,7 +92,7 @@ class Chain:
         monkeypatch.setenv("PATH", str(binary) + ":" + os.environ["PATH"])
         monkeypatch.setenv("HOME", str(root))
         monkeypatch.setenv("GITHUB_TOKEN", "offline-http-boundary")
-        monkeypatch.setenv("GITHUB_REF", "refs/heads/develop")
+        monkeypatch.setenv("GITHUB_REF", "refs/heads/main")
         monkeypatch.setenv("GITHUB_REPOSITORY", c.REPOSITORY)
         monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "1")
         monkeypatch.setenv("GITHUB_OUTPUT", str(root / "gate.outputs"))
@@ -122,11 +128,35 @@ class Chain:
         self.plan_files["plan.json"] = c.canonical(saved)
         self.configure("plan", 1)
 
+    def empty_matrix(self):
+        matrix = {"matrix_version": 1, "source_sha": "a" * 40, "purpose": self.purpose, "before": [], "after": []}
+        return matrix | {"matrix_version": 2, "absent": []} if self.purpose == "phase-a" else matrix
+
+    def publish_drift(self):
+        document = {"handoff_version": 1, "source_sha": "a" * 40, "purpose": self.purpose,
+                    "catalog_sha256": drift_catalog.CATALOG_SHA256, "matrix": copy.deepcopy(self.gov["drift_matrix"]),
+                    "readbacks": copy.deepcopy(self.gov["readbacks"])}
+        raw = self.handoff_bytes_edit(c.canonical(self.handoff_edit(document)))
+        current = self.gov["artifact_references"]["drift"]
+        key = (current["repository"], current["artifact_id"])
+        if self.artifacts[key][2].get("drift-handoff.json") != raw:
+            reference = self.add_artifact(current["run_id"], {"facts.json": b'{"facts":"measured"}\n', "drift-handoff.json": raw},
+                                          current["workflow_path"])
+            self.gov["artifact_references"]["drift"] = reference
+            self.gov["baseline_artifacts"] = [{"purpose": name, "reference": self.gov["artifact_references"][name]}
+                                              for name in self.gov["artifact_purposes"] if name in {
+                                                  "backend", "policy", "cost", "drift", "shared-outputs", "toolchain"}]
+        self.handoff_sha256 = c.sha(raw)
+
+    def drift_measurement(self):
+        return self.report_edit({"handoff_sha256": self.handoff_sha256, "rehearsal_plan_sha256": "e" * 64,
+                                 "catalog_sha256": drift_catalog.CATALOG_SHA256})
+
     def run(self, repository, run_id, path, source="a" * 40, *, terminal=True, role=None):
         value = {"id": run_id, "run_attempt": 1, "repository": {"full_name": repository}, "head_sha": source, "path": path,
                  "status": "completed" if terminal else "in_progress", "conclusion": "success" if terminal else None,
                  # self.now is one second behind the clock; artifacts are strictly interior.
-                 "event": "workflow_dispatch", "head_branch": "develop", "created_at": c.utc(self.now - 1),
+                 "event": "workflow_dispatch", "head_branch": "main", "created_at": c.utc(self.now - 1),
                  "run_started_at": c.utc(self.now - 1), "updated_at": c.utc(self.now + 1)}
         if role:
             pin = self.gov["gate_shas"][role]
@@ -158,7 +188,8 @@ class Chain:
         checks, reports, members = [], [], {}
         for check_id in sorted(required):
             value = self.gov["baseline"]["cost_evidence"] if check_id == "cost-ledger-purpose-scope" else {
-                "check_id": check_id, "source_sha": "a" * 40, "measurement": {"fact": check_id}}
+                "check_id": check_id, "source_sha": "a" * 40, "measurement": (
+                    self.drift_measurement() if check_id == "drift-baseline" else {"fact": check_id})}
             raw, name = c.canonical(value), check_id + ".json"
             measured = c.sha(c.canonical(value["measurement"]))
             checks.append({"check_id": check_id, "subject_sha256": "d" * 64, "expected_sha256": measured,
@@ -173,7 +204,7 @@ class Chain:
             artifacts.append({"purpose": purpose, "reference": reference, "content_sha256": c.sha(c.canonical(inventory)), "expires_at": self.expires})
         producer_id = 100 if role == "plan" else 101
         producer = self.gov["proof_producers"][0] | {"run_id": producer_id, "run_attempt": 1}
-        value = {"proof_version": 1, "source": {"repository": c.REPOSITORY, "ref": "refs/heads/develop", "source_sha": "a" * 40},
+        value = {"proof_version": 1, "source": {"repository": c.REPOSITORY, "ref": "refs/heads/main", "source_sha": "a" * 40},
                  "producer": producer, "artifacts": artifacts, "reports": reports, "checks": checks,
                  "candidate_sha256": self.gov.get("release", {}).get("candidate_sha256"),
                  "promotion_evidence_sha256": self.gov.get("promotion_sha256"), "plan_binding_sha256": binding,
@@ -182,18 +213,23 @@ class Chain:
         reference = self.add_artifact(producer_id, members, producer["workflow_path"], repository=producer["repository"], source=producer["workflow_sha"])
         return reference
 
+    def public_governance(self):
+        return {key: value for key, value in self.gov.items() if key not in {"drift_matrix", "readbacks"}} | {
+            "drift_handoff": {"member": "drift-handoff.json", "sha256": self.handoff_sha256}}
+
     def configure(self, role, run_id, planned=None):
         self.role = role
         if planned:
             self.gov["artifact_purposes"] = sorted(self.gov["artifact_purposes"] + ["planned"])
             self.gov["artifact_references"]["planned"] = planned
+        self.publish_drift()
         binding = None if not planned else c.loads(self.artifacts[c.REPOSITORY, planned["artifact_id"]][2]["index.json"])["plan_binding_sha256"]
         self.gov["admission_reference"] = self.proof(role, binding)
         self.run(c.REPOSITORY, run_id, f".github/workflows/infra-{'plan' if role == 'plan' else 'apply'}.yml", terminal=False, role=role)
         descriptor = {"schema_version": 1, "repository": c.REPOSITORY, "source_sha": "a" * 40,
                       "producer_pins": self.gov["dependencies"], "baseline_artifacts": self.gov["baseline_artifacts"],
                       "payload_artifact": planned or (self.gov["artifact_references"].get("phase-inputs") if self.purpose == "phase-a" else None)}
-        for key, value in {"CNESDATA_DELIVERY_GOVERNANCE": c.canonical(self.gov).decode(), "GITHUB_RUN_ID": str(run_id),
+        for key, value in {"CNESDATA_DELIVERY_GOVERNANCE": c.canonical(self.governance_edit(self.public_governance())).decode(), "GITHUB_RUN_ID": str(run_id),
                            "REQUEST_DESCRIPTOR": c.canonical(descriptor).decode(),
                            "REQUEST_DESCRIPTOR_SHA256": c.sha(c.canonical(descriptor))}.items():
             self.monkeypatch.setenv(key, value)
@@ -202,12 +238,14 @@ class Chain:
         if "/contents/" in path:
             return {"content": base64.b64encode(b"immutable authority fixture").decode()}
         if "/compare/" in path:
+            assert path == f"repos/{c.REPOSITORY}/compare/{'a' * 40}...main", path
             return {"status": "identical"}
         if "/check-runs" in path:
             return {"check_runs": [{"name": "source-ci", "head_sha": "a" * 40, "conclusion": "success"}]}
         parts = path.split("/")
         repository = "/".join(parts[1:3])
         if "/actions/workflows/" in path and "/runs?" in path:
+            assert parse_qs(urlsplit(path).query)["branch"] == ["main"], path
             filename = parts[5]
             matches = [run for (repo, _), run in self.runs.items() if repo == repository
                        and run["path"] == ".github/workflows/" + filename and run["conclusion"] == "success"]
@@ -282,8 +320,9 @@ class Chain:
         assert request.full_url.startswith("https://fixture.actions.githubusercontent.com/token?")
         ref = f"VINIClUS/infra-ansible/.github/workflows/reusable-cnesdata-infra-{self.role}-gate.yml@{self.gov['gate_shas'][self.role]}"
         claims = {"iss": "https://token.actions.githubusercontent.com", "aud": "sts.amazonaws.com",
-                  "sub": f"repo:{c.REPOSITORY}:environment:production:job_workflow_ref:{ref}",
-                  "job_workflow_ref": ref, "repository": c.REPOSITORY, "ref": "refs/heads/develop"}
+                  "sub": f"repo:{c.REPOSITORY}:environment:production",
+                  "job_workflow_ref": ref, "repository": c.REPOSITORY, "ref": "refs/heads/main"}
+        claims.update(getattr(self, "oidc_claims", {}))
         token = "header." + base64.urlsafe_b64encode(c.canonical(claims)).decode().rstrip("=") + ".signature"
         return io.BytesIO(c.canonical({"value": token}))
 

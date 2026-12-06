@@ -1,17 +1,22 @@
 """EXT2 offline signing behavior. Synthetic adapters never stand in for production authority."""
 
+import ast
 import base64
 import copy
 from datetime import datetime, timezone
+import gzip
 from datetime import timedelta
 import hashlib
 import json
 from pathlib import Path
 import shutil
 import os
+import re
+import runpy
 import sys
 import subprocess
 import io
+import warnings
 import zipfile
 from types import SimpleNamespace
 
@@ -90,6 +95,138 @@ def test_ext2_native_creates_exactly_four_with_independent_full_policy_oracles(
         alias["name"] == ALIAS
         and alias["target_key_id"] == SIGNING_KEY.rsplit("/", 1)[1]
     )
+
+
+# Operations an administrator needs to create, refresh and manage the key and its alias.
+# AWS requires kms:CreateAlias/UpdateAlias/DeleteAlias in the TARGET key's policy (alias-access.html)
+# and the CreateKey lockout check requires the caller to keep kms:PutKeyPolicy.
+EXT2_ADMIN_REQUIRED = {
+    "kms:DescribeKey", "kms:GetKeyPolicy", "kms:PutKeyPolicy", "kms:GetPublicKey",
+    "kms:ListResourceTags", "kms:GetKeyRotationStatus",
+    "kms:CreateAlias", "kms:UpdateAlias", "kms:DeleteAlias",
+}
+EXT2_SIGNING_ONLY = {"kms:Sign", "kms:Verify", "kms:*"}
+
+
+def ext2_key_grants(document):
+    """Independent oracle: principal -> unconditional Allow actions in a rendered key policy."""
+    grants = {}
+    for statement in document["Statement"]:
+        assert statement["Effect"] == "Allow" and statement["Resource"] == "*"
+        principals = statement["Principal"]["AWS"]
+        actions = statement["Action"]
+        for principal in [principals] if isinstance(principals, str) else principals:
+            entry = grants.setdefault(principal, set())
+            entry.update([actions] if isinstance(actions, str) else actions)
+    return grants
+
+
+def ext2_key_policy_admin_violations(document, admins, gate):
+    grants = ext2_key_grants(document)
+    problems = []
+    for admin in admins:
+        missing = EXT2_ADMIN_REQUIRED - grants.get(admin, set())
+        if missing:
+            problems.append(("missing", admin, sorted(missing)))
+        if grants.get(admin, set()) & EXT2_SIGNING_ONLY:
+            problems.append(("signing", admin))
+    if not any("kms:CreateAlias" in actions for actions in grants.values()):
+        problems.append(("alias-unreachable",))
+    if set(grants) - set(admins) - {gate}:
+        problems.append(("extra-principal", sorted(set(grants) - set(admins) - {gate})))
+    return problems
+
+
+def test_ext2_key_policy_oracle_detects_admin_mutations():
+    from fixtures.cnesdata_delivery_ext2.inventory import ROLE
+
+    admin = f"arn:aws:iam::{ACCOUNT}:role/synthetic-delivery-operator"
+    good = {"Statement": [
+        {"Effect": "Allow", "Principal": {"AWS": [admin]}, "Action": sorted(EXT2_ADMIN_REQUIRED), "Resource": "*"},
+        {"Effect": "Allow", "Principal": {"AWS": ROLE}, "Action": "kms:Sign", "Resource": "*"},
+    ]}
+    assert ext2_key_policy_admin_violations(good, [admin], ROLE) == []
+    signing = copy.deepcopy(good)
+    signing["Statement"][0]["Action"].append("kms:Sign")
+    assert ("signing", admin) in ext2_key_policy_admin_violations(signing, [admin], ROLE)
+    no_alias = copy.deepcopy(good)
+    no_alias["Statement"][0]["Action"].remove("kms:CreateAlias")
+    problems = ext2_key_policy_admin_violations(no_alias, [admin], ROLE)
+    assert ("alias-unreachable",) in problems and problems[0][0] == "missing"
+    extra = copy.deepcopy(good)
+    extra["Statement"][1]["Principal"]["AWS"] = [ROLE, f"arn:aws:iam::{ACCOUNT}:root"]
+    assert ext2_key_policy_admin_violations(extra, [admin], ROLE)[0][0] == "extra-principal"
+
+
+@pytest.mark.parametrize("admins", [
+    [f"arn:aws:iam::{ACCOUNT}:role/synthetic-delivery-operator"],
+    [f"arn:aws:iam::{ACCOUNT}:root"],
+    [f"arn:aws:iam::{ACCOUNT}:root", f"arn:aws:iam::{ACCOUNT}:role/synthetic-delivery-operator"],
+])
+def test_ext2_key_policy_lets_administrators_create_refresh_and_alias_without_signing(ext2_native, admins):
+    from fixtures.cnesdata_delivery_ext2.inventory import ROLE, variables, values
+
+    v = variables()
+    v["ext2"]["admin_arns"] = admins
+    code, plans, errors = ext2_native.plan(v, "ext2-admins-" + str(len(admins)))
+    assert code == 0, errors
+    document = json.loads(values(plans[0])["aws_kms_key.ext2_signing[0]"]["policy"])
+    assert ext2_key_policy_admin_violations(document, admins, ROLE) == []
+
+
+@pytest.mark.parametrize("admin", [
+    "arn:aws:iam::444455556666:root",
+    f"arn:aws:iam::{ACCOUNT}:root/extra",
+    f"arn:aws:iam::{ACCOUNT}:user/synthetic-user",
+    f"arn:aws:iam::{ACCOUNT}:role/cnesdata-delivery-ext2-gate",
+])
+def test_ext2_admin_rejects_foreign_root_users_and_the_gate(ext2_native, admin):
+    from fixtures.cnesdata_delivery_ext2.inventory import variables
+
+    v = variables()
+    v["ext2"]["admin_arns"] = [admin]
+    code, _, errors = ext2_native.plan(v, "ext2-admin-refused")
+    assert code != 0
+    assert any("EXT2 requires" in d.get("detail", "") or d["summary"] == "Invalid value for variable"
+               for d in errors), errors
+
+
+def test_ext2_inventory_snapshot_keeps_current_native_source_and_plan_isolated(
+    ext2_native,
+):
+    from fixtures.cnesdata_delivery_ext2.inventory import (
+        INVENTORY_BASE,
+        INVENTORY_SOURCE,
+        ROOT,
+        inventory_case,
+        snapshot_sources,
+        variables,
+    )
+
+    inputs = variables(False)
+    code, current_plans, errors = ext2_native.plan(inputs, "current-source-isolation")
+    assert code == 0, errors
+    current_prepared = ext2_native.prepared
+    case = inventory_case(ext2_native, enabled=False)
+    assert ext2_native.prepared == current_prepared
+    assert INVENTORY_BASE == "99fc0e4805b96fbca7df06440d5ea3ad42e53369"
+    assert INVENTORY_SOURCE == "d6c2fe101f5a5c2287aabc83ed73dd9f9b95f41f"
+    assert case["source_blobs"] == {
+        "base": snapshot_sources(INVENTORY_BASE),
+        "head": snapshot_sources(INVENTORY_SOURCE),
+    }
+    for path, raw in case["source_blobs"]["head"].items():
+        assert (ext2_native.inventory_prepared / Path(path).name).read_bytes() == raw
+    for path in (ROOT / "opentofu/cnesdata-delivery").glob("*.tf"):
+        assert (current_prepared / path.name).read_bytes() == path.read_bytes()
+    configured = lambda plan: {
+        r["address"] for r in plan["configuration"]["root_module"]["resources"]
+    }
+    assert "aws_iam_role.host_gate" in configured(current_plans[0])
+    assert "aws_iam_role.host_gate" not in configured(case["saved_plan"]["json"])
+    assert "opentofu/cnesdata-delivery/host-gate.tf" not in case["source_blobs"]["head"]
+    # The original current-root cached plan is not replaced by the historical plan.
+    assert ext2_native.plan(inputs, "current-source-isolation")[1] == current_plans
 
 
 def test_ext2_inventory_boundary_exists():
@@ -1111,6 +1248,58 @@ def published_case(gate, crypto):
     return case, ref, produced
 
 
+def test_verify_ext2_reference_aceita_head_sem_bucket_key(
+    gate, crypto, tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    case, reference, produced = published_case(gate, crypto)
+    gov, api, _, s3, _, payload = case
+    original = s3.head_object
+
+    def sem_chave(**kwargs):
+        result = original(**kwargs)
+        del result["BucketKeyEnabled"]
+        return result
+
+    monkeypatch.setattr(s3, "head_object", sem_chave)
+    result = gate.verify_ext2_reference(
+        reference,
+        github=api,
+        s3=s3,
+        governance=gov,
+        now=datetime(2027, 1, 1, tzinfo=timezone.utc),
+        historical=True,
+    )
+    assert result.payload_bytes == payload
+    assert result.signature_der == produced.signature.body
+
+
+@pytest.mark.parametrize("branch", ["main", "develop"])
+def test_retained_activation_requires_the_original_run_on_main(
+    gate, crypto, tmp_path, monkeypatch, branch
+):
+    """Amendment infra-ansible#55/6993274712: the original caller run of the EXT2 reference ran on main."""
+    monkeypatch.chdir(tmp_path)
+    case, reference, _ = published_case(gate, crypto)
+    gov, api, _, s3, _, payload = case
+    api.responses[f"repos/{REPOSITORY}/actions/runs/123/attempts/1"]["head_branch"] = branch
+
+    def read():
+        return gate.read_retained_activation(
+            reference,
+            github=api,
+            s3=s3,
+            governance=gov,
+            now=datetime(2027, 1, 1, tzinfo=timezone.utc),
+        )
+
+    if branch == "main":
+        assert read().payload_bytes == payload
+    else:
+        with pytest.raises(ValueError, match="run_identity"):
+            read()
+
+
 def test_retained_activation_reads_original_versions_without_resign_or_refresh(
     gate, crypto, tmp_path, monkeypatch
 ):
@@ -1423,7 +1612,12 @@ def test_single_owned_role_uses_exact_inline_session_and_temporary_credentials(
     now = datetime(2027, 1, 1, tzinfo=timezone.utc)
     sts = STS(now)
     result = gate.authorize_session(
-        governance=gov, sts=sts, token="synthetic-oidc", historical=historical, now=now
+        governance=gov,
+        sts=sts,
+        token="synthetic-oidc",
+        historical=historical,
+        now=now,
+        clock=now.timestamp,
     )
     assert len(sts.calls) == 1
     parameters = sts.calls[0]
@@ -1488,7 +1682,7 @@ def test_publisher_record_uses_real_uploader_outputs_and_api_job_identity(gate):
     assert "arn:" not in record and "synthetic-ext2-evidence" not in record
 
 
-def test_workflow_pins_custom_sub_and_publisher_closure():
+def test_workflow_pins_production_environment_and_publisher_closure():
     import yaml
 
     path = (
@@ -1652,9 +1846,12 @@ def test_cli_without_authentic_protected_governance_fails_before_sdk(gate, tmp_p
     assert "Traceback" not in result.stderr and "private-invalid" not in result.stderr
 
 
+@pytest.mark.parametrize("encoded", [False, True])
+@pytest.mark.parametrize("job", ["validate-no-creds", "sign-store-publish", "verify-handoff"])
+@pytest.mark.parametrize("ref", ["refs/heads/main", "refs/heads/develop"])
 @pytest.mark.parametrize("tampered", [False, True])
 def test_actual_workflow_bootstrap_fetches_only_api_pinned_helper_bytes(
-    tmp_path, monkeypatch, tampered
+    tmp_path, monkeypatch, tampered, ref, job, encoded
 ):
     import urllib.request
     import urllib.parse
@@ -1666,16 +1863,20 @@ def test_actual_workflow_bootstrap_fetches_only_api_pinned_helper_bytes(
     )
     assert path.is_file(), "bootstrap workflow is not implemented"
     workflow = yaml.safe_load(path.read_text())
-    steps = workflow["jobs"]["validate-no-creds"]["steps"]
+    steps = workflow["jobs"][job]["steps"]
     script = next(step["run"] for step in steps if "PYBOOT" in step.get("run", ""))
     source = script.split("<<'PYBOOT'\n", 1)[1].rsplit("\nPYBOOT", 1)[0]
     gov, _, api, _ = transport_case()
     gov["activation_enabled"] = True
     env = {
-        "CNESDATA_DELIVERY_GOVERNANCE": canonical({"ext2": gov}).decode(),
+        "CNESDATA_DELIVERY_GOVERNANCE": (
+            "gz64:" + base64.b64encode(gzip.compress(canonical({"ext2": gov}), 9, mtime=0)).decode()
+            if encoded
+            else canonical({"ext2": gov}).decode()
+        ),
         "GITHUB_REPOSITORY": REPOSITORY,
         "GITHUB_EVENT_NAME": "workflow_dispatch",
-        "GITHUB_REF": "refs/heads/develop",
+        "GITHUB_REF": ref,
         "GITHUB_SHA": SOURCE,
         "EXPECTED_SOURCE_SHA": SOURCE,
         "GITHUB_RUN_ID": "123",
@@ -1716,15 +1917,381 @@ def test_actual_workflow_bootstrap_fetches_only_api_pinned_helper_bytes(
     monkeypatch.chdir(tmp_path)
     for name, value in env.items():
         monkeypatch.setenv(name, value)
-    if tampered:
+    if tampered or ref != "refs/heads/main":
         with pytest.raises((ValueError, AssertionError)):
             exec(compile(source, "ratified-workflow-bootstrap", "exec"), {})
         assert not (tmp_path / "tools/cnesdata_delivery/evidence.py").exists()
+        if ref != "refs/heads/main":
+            assert calls == [], "the retired develop ref must be refused before any API read"
     else:
         exec(compile(source, "ratified-workflow-bootstrap", "exec"), {})
         assert (tmp_path / "tools/cnesdata_delivery/evidence.py").is_file()
         assert len(list(tmp_path.glob("tools/cnesdata_delivery/*"))) == 5
-    assert opened, (
+    assert opened or ref != "refs/heads/main", (
         "source bootstrap must refuse metadata redirects before code is trusted"
     )
     assert all("@main" not in url and "private-token" not in url for url in calls)
+
+
+# --- #29 amendment 2026-11-15: optional OperatorSign ------------------------
+# A temporary operator signer for the P1 activation, removed by an apply with
+# []. Synthetic account/ARNs only. The historical inventory verifier and the
+# EXT2 fixtures are intentionally untouched.
+
+OPERATOR_ROOT = f"arn:aws:iam::{ACCOUNT}:root"
+OPERATOR_ROLE = f"arn:aws:iam::{ACCOUNT}:role/synthetic-delivery-operator"
+OPERATOR_UNTIL = "2029-12-31T00:00:00Z"
+
+
+def operator_statement(signers, until):
+    return {
+        "Sid": "OperatorSign",
+        "Effect": "Allow",
+        "Principal": {"AWS": signers},
+        "Action": "kms:Sign",
+        "Resource": "*",
+        "Condition": {
+            "StringEquals": {
+                "kms:SigningAlgorithm": "ECDSA_SHA_256",
+                "kms:MessageType": "DIGEST",
+            },
+            "ArnEquals": {"aws:PrincipalArn": signers},
+            "DateLessThan": {"aws:CurrentTime": until},
+        },
+    }
+
+
+def rendered_key_policy(ext2_native, v, label):
+    from fixtures.cnesdata_delivery_ext2.inventory import values
+
+    code, plans, errors = ext2_native.plan(v, label)
+    assert code == 0, errors
+    return values(plans[0])["aws_kms_key.ext2_signing[0]"]["policy"]
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {},
+        {"operator_signer_arns": []},
+        # Step 3 of the checkpoint may keep the old deadline: still 3 statements.
+        {"operator_signer_arns": [], "operator_sign_until": OPERATOR_UNTIL},
+    ],
+)
+def test_operator_sign_absent_keeps_the_three_statement_policy_byte_identical(
+    ext2_native, fields
+):
+    from fixtures.cnesdata_delivery_ext2.inventory import key_policy, variables
+
+    v = variables()
+    v["ext2"].update(fields)
+    raw = rendered_key_policy(ext2_native, v, "ext2-operator-absent-" + str(len(fields)))
+    # jsonencode: sorted keys, compact separators. Same bytes as before #29.
+    assert raw == json.dumps(key_policy(variables()), sort_keys=True, separators=(",", ":"))
+
+
+@pytest.mark.parametrize(
+    "signers",
+    [[OPERATOR_ROOT], [OPERATOR_ROLE], [OPERATOR_ROOT, OPERATOR_ROLE]],
+)
+def test_operator_sign_renders_the_exact_fourth_statement(ext2_native, signers):
+    from fixtures.cnesdata_delivery_ext2.inventory import key_policy, variables
+
+    v = variables()
+    v["ext2"]["operator_signer_arns"] = signers
+    v["ext2"]["operator_sign_until"] = OPERATOR_UNTIL
+    document = json.loads(
+        rendered_key_policy(ext2_native, v, "ext2-operator-" + str(len(signers)))
+    )
+    expected = key_policy(variables())
+    expected["Statement"].append(operator_statement(signers, OPERATOR_UNTIL))
+    assert document == expected
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"operator_signer_arns": [f"arn:aws:iam::{ACCOUNT}:role/cnesdata-delivery-ext2-gate"]},
+        {"operator_signer_arns": ["arn:aws:iam::444455556666:root"]},
+        {"operator_signer_arns": ["arn:aws:iam::444455556666:role/synthetic-delivery-operator"]},
+        {"operator_signer_arns": [f"arn:aws:iam::{ACCOUNT}:user/synthetic-user"]},
+        {"operator_signer_arns": [f"arn:aws:iam::{ACCOUNT}:role/*"]},
+        {"operator_signer_arns": [f"arn:aws:iam::{ACCOUNT}:root/extra"]},
+        {"operator_signer_arns": ["*"]},
+        {"operator_signer_arns": [OPERATOR_ROOT, OPERATOR_ROOT]},
+        {
+            "operator_signer_arns": [
+                OPERATOR_ROOT,
+                OPERATOR_ROLE,
+                f"arn:aws:iam::{ACCOUNT}:role/synthetic-second-operator",
+            ]
+        },
+        {"operator_signer_arns": [OPERATOR_ROOT], "operator_sign_until": None},
+        {"operator_signer_arns": [OPERATOR_ROOT], "operator_sign_until": "2030-01-01T00:00:01Z"},
+        {"operator_signer_arns": [OPERATOR_ROOT], "operator_sign_until": "2029-12-31"},
+        {"operator_signer_arns": [OPERATOR_ROOT], "operator_sign_until": "2029-12-31T00:00:00+00:00"},
+    ],
+)
+def test_operator_sign_validation_refuses_unbounded_or_foreign_signers(ext2_native, fields):
+    from fixtures.cnesdata_delivery_ext2.inventory import variables
+
+    v = variables()
+    v["ext2"].setdefault("operator_sign_until", OPERATOR_UNTIL)
+    v["ext2"].update(fields)
+    if v["ext2"]["operator_sign_until"] is None:
+        del v["ext2"]["operator_sign_until"]
+    code, _, errors = ext2_native.plan(v, "ext2-operator-refused")
+    assert code != 0
+    assert any(
+        "EXT2 operator signers" in d.get("detail", "") for d in errors
+    ), errors
+
+
+def _key_policy_allows(document, principal, action, context, identity_allows):
+    """Independent KMS key-policy oracle for this test only.
+
+    A listed account principal (`:root`) delegates to IAM: any identity of that
+    account matches it when its own IAM policy allows the action. Conditions
+    supported: StringEquals, ArnEquals and DateLessThan; anything else fails.
+    """
+    account = principal.split(":")[4]
+    root = f"arn:aws:iam::{account}:root"
+    allowed = False
+    for s in document["Statement"]:
+        actions = [s["Action"]] if isinstance(s["Action"], str) else s["Action"]
+        if action not in actions:
+            continue
+        listed = s["Principal"]["AWS"]
+        listed = [listed] if isinstance(listed, str) else listed
+        if not (
+            principal in listed
+            or (root in listed and (principal == root or identity_allows))
+        ):
+            continue
+        matched = True
+        for op, entries in s.get("Condition", {}).items():
+            assert op in {"StringEquals", "ArnEquals", "DateLessThan"}, op
+            for key, expected in entries.items():
+                choices = [expected] if isinstance(expected, str) else expected
+                actual = principal if key == "aws:PrincipalArn" else context.get(key)
+                if op == "DateLessThan":
+                    matched &= actual is not None and any(actual < c for c in choices)
+                else:
+                    matched &= actual in choices
+        if matched:
+            assert s["Effect"] == "Allow"
+            allowed = True
+    return allowed
+
+
+def test_operator_root_signs_but_an_account_role_with_iam_sign_does_not(ext2_native):
+    from fixtures.cnesdata_delivery_ext2.inventory import ROLE, variables
+
+    v = variables()
+    v["ext2"]["operator_signer_arns"] = [OPERATOR_ROOT]
+    v["ext2"]["operator_sign_until"] = OPERATOR_UNTIL
+    document = json.loads(rendered_key_policy(ext2_native, v, "ext2-operator-1"))
+    context = {
+        "kms:SigningAlgorithm": "ECDSA_SHA_256",
+        "kms:MessageType": "DIGEST",
+        "aws:CurrentTime": "2029-06-01T00:00:00Z",
+    }
+    other = f"arn:aws:iam::{ACCOUNT}:role/synthetic-iam-signer"
+
+    def signs(principal, ctx=context, policy=document, identity_allows=True):
+        return _key_policy_allows(policy, principal, "kms:Sign", ctx, identity_allows)
+
+    assert signs(OPERATOR_ROOT)
+    assert signs(ROLE)  # GateSign is unchanged.
+    # A same-account role whose IAM policy allows kms:Sign on * does not sign:
+    # the account principal does not delegate past aws:PrincipalArn.
+    assert not signs(other)
+    for change in (
+        {"aws:CurrentTime": OPERATOR_UNTIL},
+        {"kms:SigningAlgorithm": "ECDSA_SHA_384"},
+        {"kms:MessageType": "RAW"},
+    ):
+        assert not signs(OPERATOR_ROOT, {**context, **change})
+    # The oracle is load-bearing: without ArnEquals the same role would sign.
+    mutant = copy.deepcopy(document)
+    del mutant["Statement"][-1]["Condition"]["ArnEquals"]
+    assert signs(other, policy=mutant)
+    assert not signs(other, policy=mutant, identity_allows=False)
+
+
+FIXED = datetime(2027, 1, 1, tzinfo=timezone.utc)
+REJECTED = "; reviewed recovery or missing governed facts required.\n"
+
+
+def _activation_verify(gate, monkeypatch, gov, api):
+    seen = []
+    request = {"request_version": 1, "mode": "activation", "source_sha": SOURCE}
+    consumer = SimpleNamespace(render=lambda verified, governance: {"rendered": True})
+    monkeypatch.setattr(gate, "_configuration", lambda: (gov, request, api))
+    monkeypatch.setattr(gate, "_selection", lambda current, request: current)
+    monkeypatch.setattr(gate, "_load_consumer", lambda current, request, github: consumer)
+    monkeypatch.setattr(gate, "_clients", lambda current, historical: {"kms": None, "s3": None})
+    monkeypatch.setattr(gate, "read_signing_key", lambda kms, current: b"")
+    monkeypatch.setattr(
+        gate, "verify_ext2_reference", lambda reference, **kwargs: seen.append(reference)
+    )
+    monkeypatch.setattr(gate, "_utc", lambda: FIXED)
+    monkeypatch.setattr(sys, "argv", ["signing_gate", "verify"])
+    return seen
+
+
+def _github_output_value(gate, reference, output):
+    gate._output(reference)
+    line = output.read_text()
+    output.write_text("")
+    name, value = line.removesuffix("\n").split("=", 1)
+    assert name == "ext2_post_upload_receipt_v1"
+    return line, value
+
+
+def test_verify_de_activation_aceita_o_receipt_como_o_output_escreve(
+    gate, tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    gov, reference, api, _ = transport_case()
+    output = tmp_path / "github-output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    line, value = _github_output_value(gate, reference, output)
+    monkeypatch.setenv("EXT2_POST_UPLOAD_RECEIPT", value)
+    seen = _activation_verify(gate, monkeypatch, gov, api)
+    assert gate.main() == 0
+    assert seen == [reference] and output.read_text() == line
+
+
+@pytest.mark.parametrize(
+    ("change", "code"),
+    [
+        ("newline", "ext2=receipt_reference_line"),
+        ("carriage", "ext2=receipt_reference_line"),
+        ("noncanonical", "ext2=noncanonical_json"),
+    ],
+)
+def test_verify_de_activation_recusa_receipt_com_quebra_ou_nao_canonico(
+    gate, tmp_path, monkeypatch, capsys, change, code
+):
+    monkeypatch.chdir(tmp_path)
+    gov, reference, api, _ = transport_case()
+    output = tmp_path / "github-output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    _, value = _github_output_value(gate, reference, output)
+    middle = len(value) // 2
+    value = {
+        "newline": value[:middle] + "\n" + value[middle:],
+        "carriage": value + "\r",
+        "noncanonical": value.replace(",", ", ", 1),
+    }[change]
+    monkeypatch.setenv("EXT2_POST_UPLOAD_RECEIPT", value)
+    seen = _activation_verify(gate, monkeypatch, gov, api)
+    assert gate.main() == 1
+    assert seen == [] and output.read_text() == ""
+    assert capsys.readouterr().err == f"EXT2 gate rejected ({code})" + REJECTED
+
+
+def _authorize(gate, crypto, expiration, after):
+    gov = signing_case(crypto)[0]
+    gov["session_duration_seconds"] = 900
+    sts = STS(expiration - timedelta(seconds=900))
+
+    def clock():
+        return after if sts.calls else FIXED.timestamp()
+
+    return gate.authorize_session(
+        governance=gov,
+        sts=sts,
+        token="synthetic-oidc",
+        historical=False,
+        now=FIXED,
+        clock=clock,
+    )
+
+
+def test_sessao_aceita_expiracao_emitida_depois_de_virar_o_segundo(gate, crypto):
+    expiration = FIXED + timedelta(seconds=901)
+    result = _authorize(gate, crypto, expiration, FIXED.timestamp() + 1.25)
+    assert result["Expiration"] == expiration
+
+
+@pytest.mark.parametrize(
+    ("expiration", "after"),
+    [
+        (FIXED + timedelta(seconds=902), FIXED.timestamp() + 1.25),
+        (FIXED, FIXED.timestamp() + 1.25),
+        (FIXED - timedelta(seconds=1), FIXED.timestamp()),
+    ],
+)
+def test_sessao_recusa_expiracao_fora_da_janela_lida_depois_do_sts(
+    gate, crypto, expiration, after
+):
+    with pytest.raises(ValueError, match="^ext2=session_rejected$"):
+        _authorize(gate, crypto, expiration, after)
+
+
+@pytest.mark.parametrize(
+    ("error", "shown"),
+    [
+        (ValueError("ext2=session_rejected"), "ext2=session_rejected"),
+        (ValueError("ext2=s3://bucket/key"), None),
+        (ValueError("ext2=Token-Value"), None),
+        (ValueError("activation=admission_binding"), None),
+        (RuntimeError("ext2=session_rejected"), None),
+        (ValueError("ext2=session_rejected", "extra"), None),
+    ],
+)
+def test_linha_de_recusa_mostra_so_o_codigo_literal_do_contrato(
+    gate, monkeypatch, capsys, error, shown
+):
+    def fail():
+        raise error
+
+    monkeypatch.setattr(gate, "_configuration", fail)
+    monkeypatch.setattr(sys, "argv", ["signing_gate", "verify"])
+    assert gate.main() == 1
+    prefix = f"EXT2 gate rejected ({shown})" if shown else "EXT2 gate rejected"
+    assert capsys.readouterr().err == prefix + REJECTED
+
+
+def _called(node):
+    target = node.func
+    return target.id if isinstance(target, ast.Name) else getattr(target, "attr", None)
+
+
+def test_toda_mensagem_ext2_alcancavel_pelo_gate_e_literal_simples():
+    root = Path(__file__).resolve().parents[1] / "tools" / "cnesdata_delivery"
+    literals, dynamic = 0, []
+    for name in ("signing_gate", "evidence", "ext2_transport"):
+        for node in ast.walk(ast.parse((root / f"{name}.py").read_text())):
+            if isinstance(node, ast.Call) and _called(node) == "require":
+                message = node.args[1] if len(node.args) > 1 else None
+                assert isinstance(message, ast.Constant), (name, node.lineno)
+                assert re.fullmatch(r"[a-z0-9_]+", message.value), (name, node.lineno)
+                literals += 1
+            if isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call):
+                if _called(node.exc) != "ValueError" or not node.exc.args:
+                    continue
+                text = node.exc.args[0]
+                if isinstance(text, ast.Constant) and type(text.value) is str:
+                    if text.value.startswith("ext2="):
+                        assert re.fullmatch(r"ext2=[a-z0-9_]+", text.value), node.lineno
+                        literals += 1
+                else:
+                    dynamic.append((name, ast.unparse(text)))
+    assert literals > 150
+    assert dynamic == [("evidence", "'ext2=' + message")]
+
+
+def test_cli_executa_o_modulo_canonico_que_o_consumidor_importa(monkeypatch):
+    from tools.cnesdata_delivery import signing_gate
+
+    calls = []
+    monkeypatch.setattr(signing_gate, "main", lambda: calls.append(True) or 7)
+    monkeypatch.setattr(sys, "argv", ["signing_gate", "verify"])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        with pytest.raises(SystemExit) as exited:
+            runpy.run_module("tools.cnesdata_delivery.signing_gate", run_name="__main__")
+    assert exited.value.code == 7 and calls == [True]

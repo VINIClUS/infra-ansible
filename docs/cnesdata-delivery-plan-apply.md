@@ -1,7 +1,7 @@
 # Gates de infraestrutura CnesData
 
 Este produtor fornece dois reusable workflows, somente `workflow_call`, e duas roles
-OIDC separadas. O caller do CnesData continua manual (`workflow_dispatch` em `develop`).
+OIDC separadas. O caller do CnesData continua manual (`workflow_dispatch` em `main`).
 Este código não executa apply no merge, não cria um provider OIDC, não cria buckets/CMKs,
 não altera o host e não fornece o fragmento host_deploy_role_arn.
 
@@ -49,7 +49,7 @@ somente manual/main/repositório esperado/`true` habilita o job após Validate.
 Aceite de Código e merge não autorizam uma chamada de Produção. O aceite de
 Produção continua dependente das decisões dos owners, auditoria do SHA exato,
 checks obrigatórios e handoffs existentes; este patch não modifica settings do
-environment nem comprova apply. O caller CnesData em `develop` e os reusable
+environment nem comprova apply. O caller CnesData em `main` e os reusable
 workflows continuam com suas próprias fronteiras, independentes desse deploy legado.
 
 ## Workflow ABI e fronteiras
@@ -85,7 +85,7 @@ inline consulta o run autenticado e deriva o SHA real de `referenced_workflows` 
 path exato do reusable em SHA40. Busca somente a lista fixa de helpers naquele SHA.
 Não faz checkout do produtor em github.sha, de input arbitrário, branch ou tag. O gate
 compara esse pin à configuração governada e autentica novamente source/ref/workflow,
-develop containment, checks e artifacts antes de solicitar OIDC. Reexecuta a admissão
+main containment, checks e artifacts antes de solicitar OIDC. Reexecuta a admissão
 no job privilegiado e imediatamente antes de assumir a role.
 
 `producer.workflow_path/workflow_sha` no A3 identificam o workflow CALLER CnesData.
@@ -282,8 +282,8 @@ novo receipt, nova revisão ou filho ToFu. Expiração continua negada antes de 
 
 Provider compartilhado é data por ARN governado; readback URL/client IDs/thumbprint,
 nenhum managed provider novo. O narrow amendment troca §4.1 SOMENTE para estes gates:
-repo/context/job_workflow_ref com environment production, audience sts.amazonaws.com,
-subject exato com SHA integrado/auditado/CI-verde. Trust tem prazo revisado e roles
+sub padrão (repo e environment production) mais condição job_workflow_ref separada, audience
+sts.amazonaws.com, reusable no SHA integrado/auditado/CI-verde. Trust tem prazo revisado e roles
 distintas, deny cross-assume. Null github_delivery conserva default fechado e RA intacta.
 Output github fornece somente infrastructure_plan_role_arn/infrastructure_deploy_role_arn.
 
@@ -291,8 +291,30 @@ Policies discriminam state/lock/lease/evidence/CMK/PassRole. Product writes são
 finitas e ARNs revisados sem wildcard; unscopable creates ficam omitidos. CloudFront
 CreateCachePolicy/CreateOriginAccessControl/CreateResponseHeadersPolicy não suportam
 escopo por instância/condition produto: nenhuma exceção global está concedida aqui.
-Isso, capacidades de criação, boundary/SCP efetivos, bucket/CMK grants e provas reais
-continuam gates operacionais antes de Produção, sem interpretar ARN como permissão.
+Isso, capacidades de criação fora da decisão abaixo, boundary/SCP efetivos (salvo a
+dispensa abaixo), bucket/CMK grants e provas reais continuam gates operacionais antes de
+Produção, sem interpretar ARN como permissão.
+
+Leituras de produto: o statement de `read_resource_arns` saiu da inline
+`cnesdata-exact-delivery` para duas policies gerenciadas, `<prefixo>-product-read-a`
+(iam, states, scheduler, events, ecs) e `<prefixo>-product-read-b` (demais serviços), cada
+uma anexada só às roles plan e deploy (`product-read.tf`; prefixo = nome da role plan sem
+`-plan`). Cada ARN recebe só as leituras do próprio serviço, o mesmo conjunto efetivo de
+antes, porque IAM nunca avalia ação de um serviço contra recurso de outro. Writes, PassRole,
+statements fixos e a leitura de ativação continuam inline. Uma policy só existe quando seu
+grupo tem statements: `read_resource_arns` vazio não cria policy nem attachment. As duas
+ficam fora de `session_policy_pins`, e as session policies de plan, deploy e audit negam
+`iam:Attach*Policy` e `iam:CreatePolicyVersion`. Motivo: com os creates do ciclo de vida, o
+agregado inline de 10240 estourava em plan e deploy; cada policy gerenciada tem teto 6144.
+
+Decisão do owner (2026-12-03): a role deploy recebe autoridade de criação do ciclo de vida
+em ARNs exatos, pelo valor protegido `github_delivery`. As roles de produto que ela cria ou
+reescreve no ciclo de vida ficam sem permissions boundary por enquanto: static-observer,
+static-normal, static-recovery, mode-seed, mode-dispatch, mode-audit-launch e mode-observe,
+mais as role policies de scheduler-recovery, scheduler-audit e da role de API do Roles
+Anywhere. Para elas o gate de boundary/SCP acima fica dispensado; follow-up em
+[VINIClUS/infra-ansible#156](https://github.com/VINIClUS/infra-ansible/issues/156). As
+roles plan e deploy não mudam nesse aspecto.
 
 CI existente pipeline.yml:46 chama native_bootstrap e:55 pytest. Somente o bootstrap
 ganhou actionlint1.7.7, archive SHA256
@@ -319,8 +341,9 @@ o delta imutável 80e6451a2c995905183a30a0775f98a68b1f6c10: sort/setunion até 1
 deduplicação antes do limite; concat/for/splat continuam 64. A extensão bootstrap
 admite somente os formatos/funções ratificados. try está restrito ao parser observado
 da API role e captura apenas erros dinâmicos de null/index. Descrição heredoc estática
-é metadata lexical ignorada, sem admitir heredoc como expressão. Os 30 arquivos HCL
-de fixture mantêm os hashes de CnesData 00370142815870a90ea3e7790c7a9465fb3e7aaa;
+é metadata lexical ignorada, sem admitir heredoc como expressão. Os 34 arquivos HCL
+de fixture mantêm os hashes de CnesData 28597b30ef8e22d5fcdccba85503b2f2fc85d1bc, exceto
+`static-promotion.tf`, refixado em CnesData main 258e55c58ea9109c4c4a35fc519ab9292027a4b0;
 oracles fixos verificam os 16 documentos integrais e suas mutações.
 
 A prova histórica de plan usa o inventário independente de seus seis baselines e,
@@ -406,6 +429,15 @@ inicial demonstrado sem revisões ECS/Schedulers prévios e ambos inputs null, i
 a primeira Phase A depois do bootstrap. Phase A conserva as rotas anteriores; este
 controle não implementa nem autoriza futuros propósitos B/C.
 
+Phase A posterior, sem Schedulers (A3 §5, `:200-206`, e §6, `:233-246`: em promoção
+a Phase A não muda Schedulers). Com mapa anterior completo e válido, ambos inputs
+null e nenhuma instância gerenciada em `module.schedulers` além das quatro de IAM
+incondicionais do bootstrap (`aws_iam_role.scheduler` e `aws_iam_role_policy.run`,
+chaves recovery/audit), o preflight admite: input null não cria schedule, group, regra
+de evento nem alarme, logo nenhuma rota aplicada pode ficar velha. Qualquer outra
+instância no módulo, input não nulo diferente da revisão anterior, saída ausente com
+task definitions no state e mapa parcial ou malformado continuam fechando antes do child.
+
 A leitura específica da única key de state produto conserva, no mesmo GetObject,
 bytes e metadata real: o campo privado `state_object_before` do `attempt.json` e
 `state_object` do `checkpoint.json` têm exatamente `status`, `version_id` e
@@ -434,3 +466,11 @@ GetObjectVersion/ListBucketVersions às roles delivery e não se leem outros sta
 Versões do state compartilhado continuam responsabilidade dos respectivos owners.
 A dispensa de migração/preservação dos dados de aplicação dos protótipos não dispensa
 este controle de state/plan de infraestrutura, identidade e proveniência.
+
+## Application lifecycle extension
+
+The continuous owner application lifecycle is documented separately in
+[cnesdata-delivery-application-lifecycle.md](cnesdata-delivery-application-lifecycle.md).
+Its new purposes retain these initial interfaces and the original 1980-second
+guard; application activation remains disabled until the separately governed
+product ABI, predecessor transport and integration proofs are complete.

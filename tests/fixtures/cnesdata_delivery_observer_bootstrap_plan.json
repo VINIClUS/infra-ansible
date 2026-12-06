@@ -1,0 +1,162 @@
+{
+ "configuration": {
+  "root_module": {
+   "module_calls": {
+    "runtime_iam": {
+     "module": {
+      "resources": [
+       {
+        "address": "aws_iam_role.static_observer",
+        "count_expression": {
+         "references": [
+          "local.static_enabled"
+         ]
+        },
+        "expressions": {
+         "assume_role_policy": {
+          "references": [
+           "local.static_trusts.observer",
+           "local.static_trusts"
+          ]
+         },
+         "max_session_duration": {
+          "constant_value": 3600
+         },
+         "name": {
+          "references": [
+           "var.name_prefix"
+          ]
+         },
+         "tags": {
+          "references": [
+           "var.tags"
+          ]
+         }
+        },
+        "mode": "managed",
+        "name": "static_observer",
+        "provider_config_key": "aws",
+        "type": "aws_iam_role"
+       },
+       {
+        "address": "aws_iam_role_policy.static_observer",
+        "count_expression": {
+         "references": [
+          "local.static_enabled"
+         ]
+        },
+        "expressions": {
+         "name": {
+          "references": [
+           "var.name_prefix"
+          ]
+         },
+         "policy": {
+          "references": [
+           "local.static_policies.observer",
+           "local.static_policies"
+          ]
+         },
+         "role": {
+          "references": [
+           "aws_iam_role.static_observer[0].name",
+           "aws_iam_role.static_observer[0]",
+           "aws_iam_role.static_observer"
+          ]
+         }
+        },
+        "mode": "managed",
+        "name": "static_observer",
+        "provider_config_key": "aws",
+        "type": "aws_iam_role_policy"
+       }
+      ]
+     },
+     "source": "../../modules/runtime-iam"
+    }
+   }
+  }
+ },
+ "resource_changes": [
+  {
+   "address": "module.runtime_iam.aws_iam_role.static_observer[0]",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "after": {
+     "assume_role_policy": "{\"Statement\":[{\"Action\":\"sts:AssumeRole\",\"Condition\":{\"StringLike\":{\"sts:RoleSessionName\":[\"sp-i-????????????????????????????????????????\"]}},\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::111122223333:role/cnesdata-prod-application\"}}],\"Version\":\"2012-10-17\"}",
+     "description": null,
+     "force_detach_policies": false,
+     "max_session_duration": 3600,
+     "name": "cnesdata-prod-static-observer",
+     "path": "/",
+     "permissions_boundary": null,
+     "tags": {
+      "Environment": "prod",
+      "ManagedBy": "opentofu",
+      "Owner": "fixture-owner",
+      "Project": "cnesdata"
+     },
+     "tags_all": {
+      "Environment": "prod",
+      "ManagedBy": "opentofu",
+      "Owner": "fixture-owner",
+      "Project": "cnesdata"
+     }
+    },
+    "after_sensitive": {
+     "inline_policy": [],
+     "managed_policy_arns": [],
+     "tags": {},
+     "tags_all": {}
+    },
+    "after_unknown": {
+     "arn": true,
+     "create_date": true,
+     "id": true,
+     "inline_policy": true,
+     "managed_policy_arns": true,
+     "name_prefix": true,
+     "tags": {},
+     "tags_all": {},
+     "unique_id": true
+    },
+    "before": null,
+    "before_sensitive": false
+   },
+   "index": 0,
+   "mode": "managed",
+   "module_address": "module.runtime_iam",
+   "name": "static_observer",
+   "provider_name": "registry.opentofu.org/hashicorp/aws",
+   "type": "aws_iam_role"
+  },
+  {
+   "address": "module.runtime_iam.aws_iam_role_policy.static_observer[0]",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "after": {
+     "name": "cnesdata-prod-static-observer-runtime",
+     "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Action\":[\"s3:GetObject\",\"s3:GetObjectVersion\",\"s3:ListMultipartUploadParts\"],\"Effect\":\"Allow\",\"Resource\":[\"arn:aws:s3:::cnesdata-prod-static-web/assets/*\",\"arn:aws:s3:::cnesdata-prod-static-web/index.html\",\"arn:aws:s3:::cnesdata-prod-static-web/theme-init.js\"]},{\"Action\":[\"s3:ListBucketVersions\",\"s3:ListBucketMultipartUploads\"],\"Effect\":\"Allow\",\"Resource\":\"arn:aws:s3:::cnesdata-prod-static-web\"},{\"Action\":\"cloudfront:GetInvalidation\",\"Effect\":\"Allow\",\"Resource\":\"arn:aws:cloudfront::111122223333:distribution/EEXAMPLE000000\"}]}",
+     "role": "cnesdata-prod-static-observer"
+    },
+    "after_sensitive": {},
+    "after_unknown": {
+     "id": true,
+     "name_prefix": true
+    },
+    "before": null,
+    "before_sensitive": false
+   },
+   "index": 0,
+   "mode": "managed",
+   "module_address": "module.runtime_iam",
+   "name": "static_observer",
+   "provider_name": "registry.opentofu.org/hashicorp/aws",
+   "type": "aws_iam_role_policy"
+  }
+ ]
+}

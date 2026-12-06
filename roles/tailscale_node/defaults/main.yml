@@ -1,0 +1,25 @@
+---
+# Disabled by default. Only playbooks/executor.yml uses this role; an operator
+# runs it by hand with an exact --limit. It is not in the deploy allowlist or
+# any workflow.
+tailscale_node_enabled: false
+
+# Required: the machine name this host registers with, which becomes the first
+# label of its MagicDNS name and of its HTTPS certificate.
+tailscale_node_hostname: ""
+
+# Official package repository: https://pkgs.tailscale.com/<channel>/<distro>/<codename>.
+tailscale_node_apt_channel: stable
+tailscale_node_keyring_path: /usr/share/keyrings/tailscale-archive-keyring.gpg
+tailscale_node_source_path: /etc/apt/sources.list.d/tailscale.list
+tailscale_node_up_timeout: 120s
+
+# tailscale serve terminates HTTPS on the node's tailnet address with an
+# automatically issued certificate and proxies to one loopback HTTP backend.
+# Tailscale only supports http://127.0.0.1 targets for serve proxies.
+tailscale_node_serve_enabled: true
+tailscale_node_serve_https_port: 443
+tailscale_node_serve_target: http://127.0.0.1:4788
+
+# The one-off auth key is never a variable: the join task reads it from the
+# controller environment (TAILSCALE_AUTHKEY) and feeds it to tailscale on stdin.

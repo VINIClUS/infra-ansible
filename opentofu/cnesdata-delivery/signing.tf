@@ -10,8 +10,9 @@ resource "aws_iam_role" "ext2_gate" {
       Action    = "sts:AssumeRoleWithWebIdentity"
       Condition = {
         StringEquals = {
-          "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
-          "token.actions.githubusercontent.com:sub" = "repo:VINIClUS/CnesData:environment:production:job_workflow_ref:VINIClUS/infra-ansible/.github/workflows/reusable-cnesdata-signing-gate.yml@${var.ext2.workflow_sha}"
+          "token.actions.githubusercontent.com:aud"              = "sts.amazonaws.com"
+          "token.actions.githubusercontent.com:sub"              = "repo:VINIClUS/CnesData:environment:production"
+          "token.actions.githubusercontent.com:job_workflow_ref" = "VINIClUS/infra-ansible/.github/workflows/reusable-cnesdata-signing-gate.yml@${var.ext2.workflow_sha}"
         }
       }
     }]
@@ -35,7 +36,7 @@ resource "aws_kms_key" "ext2_signing" {
   deletion_window_in_days  = 30
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [
+    Statement = concat([
       {
         Sid       = "OwnerAdministration"
         Effect    = "Allow"
@@ -43,7 +44,9 @@ resource "aws_kms_key" "ext2_signing" {
         Action = [
           "kms:DescribeKey", "kms:GetKeyPolicy", "kms:PutKeyPolicy", "kms:GetPublicKey",
           "kms:EnableKey", "kms:DisableKey", "kms:ScheduleKeyDeletion",
-          "kms:CancelKeyDeletion", "kms:TagResource", "kms:UntagResource"
+          "kms:CancelKeyDeletion", "kms:TagResource", "kms:UntagResource",
+          "kms:ListResourceTags", "kms:GetKeyRotationStatus",
+          "kms:CreateAlias", "kms:UpdateAlias", "kms:DeleteAlias"
         ]
         Resource = "*"
       },
@@ -65,7 +68,22 @@ resource "aws_kms_key" "ext2_signing" {
           DateLessThan = { "aws:CurrentTime" = var.ext2.enabled_until }
         }
       }
-    ]
+      ],
+      # Temporary operator signer (#29), removed by an apply with []. An account
+      # principal would delegate kms:Sign to every IAM identity of the account;
+      # aws:PrincipalArn keeps it to exactly the listed principals.
+      length(var.ext2.operator_signer_arns) > 0 ? [{
+        Sid       = "OperatorSign"
+        Effect    = "Allow"
+        Principal = { AWS = var.ext2.operator_signer_arns }
+        Action    = "kms:Sign"
+        Resource  = "*"
+        Condition = {
+          StringEquals = { "kms:SigningAlgorithm" = "ECDSA_SHA_256", "kms:MessageType" = "DIGEST" }
+          ArnEquals    = { "aws:PrincipalArn" = var.ext2.operator_signer_arns }
+          DateLessThan = { "aws:CurrentTime" = var.ext2.operator_sign_until }
+        }
+    }] : [])
   })
   lifecycle {
     prevent_destroy = true
