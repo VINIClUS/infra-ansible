@@ -5112,12 +5112,20 @@ def test_evidencia_phase_b_do_keeper_passa_no_validate_closed_ready_do_host_gate
     assert g.canonical(accepted) == raw and accepted["routes"]["unit_revision"] == world.release["unit_revision"]
 
 
-def test_api_phase_b_evidence_recusa_o_modo_established_antes_de_montar_qualquer_campo():
+def _established(world):
+    world.approval["delta"].update(mode="established", before={"module.processing.aws_sfn_state_machine.processor[0]": {"definition": "{}"}})
+
+
+def test_api_phase_b_evidence_de_b_established_passa_no_host_gate_com_rotas_initial_dos_schedulers_ausentes():
+    """B established only updates Phase A's machine; routes.mode is the product C prior, initial while no scheduler exists."""
     from tools.cnesdata_delivery import application_gate as ag
-    approval = c.canonical({"delta": {"purpose": "phase-b", "direction": "advance", "mode": "established"}})
-    with pytest.raises(ValueError, match="^phase_b=established_mode_unsupported$"):
-        ag.api_phase_b_evidence(close_raw=b"not-json", prepared={}, published={"checkpoint.json": b"", "approval.json": approval},
-                                moments={}, admitted_at=0, revisions={})
+    world = _phase_b_material(m=_established)
+    g, ready, close_raw = world.g, world.ready, world.arguments["close_raw"]
+    raw = ag.api_phase_b_evidence(**world.arguments)
+    ready["close_drain_sha256"], ready["phase_b_sha256"] = g.sha(close_raw), g.sha(raw)
+    files = {"close-drain.json": close_raw, "phase-b.json": raw, "closed-ready.json": g.canonical(ready)}
+    _, accepted, _ = g.validate_closed_ready(files, world.gov["binding"], 1000)
+    assert g.canonical(accepted) == raw and accepted["routes"]["mode"] == "initial"
 
 
 @pytest.mark.parametrize("created, completed, expected", [
@@ -5160,6 +5168,10 @@ _BUILDER_REFUSALS = {
                                            {"module.processing.aws_sfn_state_machine.processor[0]": {"definition": "{}"}})},
                                 "phase_b=initial_requires_absent_state_machine"),
     "initial-before-absent": ({"m": lambda w: w.approval["delta"].pop("before")}, "phase_b=initial_requires_absent_state_machine"),
+    "established-machine-absent": ({"m": _set(("approval", "delta", "mode"), "established")},
+                                   "phase_b=established_requires_state_machine"),
+    "established-before-absent": ({"m": lambda w: w.approval["delta"].update(mode="established") or w.approval["delta"].pop("before")},
+                                  "phase_b=established_requires_state_machine"),
 }
 
 

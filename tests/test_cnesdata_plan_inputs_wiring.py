@@ -221,18 +221,76 @@ def test_composicao_do_plano_operacional_une_plano_inventory_e_mode_canary():
     assert raw == plan_inputs.inputs_bytes(vector["base"], vector["static_promotion"], canary)
 
 
-@pytest.mark.parametrize("step", ["phase-b-plan", "phase-c-recovery-plan", "phase-c-audit-plan"])
-def test_composicao_dos_demais_planos_e_so_a_base_com_as_duas_chaves_nulas(step):
+OUTPUTS = {"processor_task_definition_arns": {"unit": "arn:u25", "recovery": "arn:r25", "audit": "arn:a25"},
+           "retained_after": ["arn:a", "arn:u25"]}
+PROMOTED = {"processor_active_unit_task_definition_arn": "arn:u25", "processor_retained_unit_task_definition_arns": ["arn:a", "arn:u25"]}
+SCHEDULERS = {"phase-b-plan": {}, "phase-c-recovery-plan": {"scheduler_recovery_task_definition_arn": "arn:r25"},
+              "phase-c-audit-plan": {"scheduler_recovery_task_definition_arn": "arn:r25",
+                                     "scheduler_audit_task_definition_arn": "arn:a25"}}
+OPERATIONAL_PROMOTION = {"mode": "operational", "binding": {"static_plan_sha256": "5" * 64}}
+
+
+def _operational(base, promotion=OPERATIONAL_PROMOTION, canary=None):
+    from tools.cnesdata_delivery import plan_inputs
+    return plan_inputs.inputs_bytes(base, promotion, {"context": "x"} if canary is None else canary)
+
+
+@pytest.mark.parametrize("step", sorted(SCHEDULERS))
+def test_composicao_dos_planos_de_fase_carrega_o_operacional_e_promove_a_unidade_da_phase_a(step):
     from tools.cnesdata_delivery import contract as c, plan_inputs
     vector = _vec()
-    raw = plan_inputs.compose(step, vector["base"], None, {})
-    assert c.loads(raw, canonical=True) == vector["base"] | {"static_promotion": None, "mode_canary": None}
+    extras = {"operational": _operational(vector["base"]), "outputs": OUTPUTS}
+    raw = plan_inputs.compose(step, vector["base"], None, extras)
+    assert c.loads(raw, canonical=True) == vector["base"] | PROMOTED | SCHEDULERS[step] | {
+        "static_promotion": OPERATIONAL_PROMOTION, "mode_canary": {"context": "x"}}
+
+
+def test_composicao_de_fase_recusa_operacional_de_outra_base():
+    from tools.cnesdata_delivery import plan_inputs
+    vector = _vec()
+    extras = {"operational": _operational(vector["base"] | {"image_digest": "sha256:" + "0" * 64}), "outputs": OUTPUTS}
+    with pytest.raises(ValueError, match="^plan_inputs=carried_base$"):
+        plan_inputs.compose("phase-b-plan", vector["base"], None, extras)
+
+
+@pytest.mark.parametrize("promotion, canary", [
+    (None, {"context": "x"}), ({"mode": "observer-bootstrap"}, {"context": "x"}), (OPERATIONAL_PROMOTION, []),
+], ids=["sem-static-promotion", "static-promotion-bootstrap", "mode-canary-nao-objeto"])
+def test_composicao_de_fase_recusa_operacional_sem_as_duas_chaves_operacionais(promotion, canary):
+    from tools.cnesdata_delivery import plan_inputs
+    vector = _vec()
+    raw = plan_inputs.inputs_bytes(vector["base"], promotion, canary)
+    with pytest.raises(ValueError, match="^plan_inputs=carried_operational$"):
+        plan_inputs.compose("phase-c-recovery-plan", vector["base"], None, {"operational": raw, "outputs": OUTPUTS})
+
+
+def test_composicao_de_fase_recusa_unidade_promovida_fora_das_retidas():
+    from tools.cnesdata_delivery import plan_inputs
+    vector = _vec()
+    outputs = OUTPUTS | {"retained_after": ["arn:a"]}
+    with pytest.raises(ValueError, match="^plan_inputs=retained$"):
+        plan_inputs.compose("phase-b-plan", vector["base"], None, {"operational": _operational(vector["base"]), "outputs": outputs})
+
+
+@pytest.mark.parametrize("step", sorted(SCHEDULERS))
+def test_custodia_dos_planos_de_fase_e_a_phase_a_com_a_unidade_promovida(step):
+    from tools.cnesdata_delivery import plan_inputs
+    historical = {"envelope": {"plan": {"phase_a_inputs": PHASE_A}, "apply": {"outputs": OUTPUTS}}}
+    assert plan_inputs.custody_inputs(step, historical) == PHASE_A | PROMOTED
+
+
+@pytest.mark.parametrize("step", ["observer-bootstrap-plan", "application-prepare-operational-plan"])
+def test_custodia_dos_planos_de_preparacao_e_a_phase_a_original(step):
+    from tools.cnesdata_delivery import plan_inputs
+    historical = {"envelope": {"plan": {"phase_a_inputs": PHASE_A}, "apply": {"outputs": OUTPUTS}}}
+    assert plan_inputs.custody_inputs(step, historical) == PHASE_A
 
 
 @pytest.mark.parametrize("step, extras", [
     ("application-prepare-operational-plan", {"plan": b"{}", "inventory": b"{}"}),
     ("observer-bootstrap-plan", {"plan": b"{}"}), ("phase-b-plan", {"mode_canary": {}}),
-], ids=["operacional-sem-canary", "bootstrap-com-plano", "outro-com-canary"])
+    ("phase-b-plan", {"operational": b"{}", "outputs": {}}),
+], ids=["operacional-sem-canary", "bootstrap-com-plano", "fase-com-canary", "fase-com-static-args"])
 def test_composicao_recusa_fontes_fora_do_papel_do_plano(step, extras):
     from tools.cnesdata_delivery import plan_inputs
     vector = _vec()
@@ -260,7 +318,8 @@ def _world(monkeypatch, stage, plan_step):
                                                   "mode": "observer-bootstrap"}}}
     published = []
     monkeypatch.setattr(lc, "owner_binding", lambda value: {"run_id": 4242, "run_attempt": 1, "generation": 3, "source_sha": SOURCE40})
-    monkeypatch.setattr(lc, "phase_a_originals", lambda carrier: {"envelope": {"plan": {"phase_a_inputs": PHASE_A}}})
+    monkeypatch.setattr(lc, "phase_a_originals", lambda carrier: {"envelope": {"plan": {"phase_a_inputs": PHASE_A},
+                                                                         "apply": {"outputs": OUTPUTS}}})
     monkeypatch.setattr(session_owner, "application_fragment", lambda governance, now: FRAGMENT)
     monkeypatch.setattr(plan_inputs, "publish_plan_inputs", lambda **kwargs: published.append(kwargs) or {"id": 1})
     monkeypatch.setattr(gate, "KeeperGuard", lambda current: SimpleNamespace(check=lambda seconds=0: None))
@@ -291,13 +350,30 @@ def test_falha_na_publicacao_dos_inputs_impede_o_marcador_de_abertura(monkeypatc
     assert order == []
 
 
-def test_abertura_do_phase_b_publica_so_a_base_com_as_duas_chaves_nulas(monkeypatch):
+class _Store:
+    def __init__(self, objects):
+        self.objects, self.reads = objects, []
+
+    def get(self, bucket, key):
+        self.reads.append((bucket, key))
+        return self.objects[key], {"VersionId": "v1"}
+
+
+@pytest.mark.parametrize("stage, step", [("phase-b", "phase-b-plan"), ("phase-c-recovery", "phase-c-recovery-plan"),
+                                         ("phase-c-audit", "phase-c-audit-plan")])
+def test_abertura_de_fase_carrega_os_inputs_operacionais_que_o_keeper_publicou_no_mesmo_run(monkeypatch, stage, step):
     from tools.cnesdata_delivery import contract as c
-    gate, keeper, governance, published = _world(monkeypatch, "phase-b", "phase-b-plan")
+    gate, keeper, governance, published = _world(monkeypatch, stage, step)
+    base = governance["product_inputs"] | PHASE_A
+    key = "cnesdata/prod/x/lifecycle/" + SOURCE40 + "/4242/1/plan-inputs-application-prepare-operational-plan/inputs.json"
+    keeper.governance = {"evidence_prefix": "cnesdata/prod/x/", "evidence_bucket": "evidence"}
+    keeper.evidence_aws = _Store({key: _operational(base)})
     gate._publish_plan_inputs(keeper, None, {"id": 4242, "run_attempt": 1}, governance, 9000, lambda: 1000.0)
     (call,) = published
-    assert call["plan_step"] == "phase-b-plan" and call["phase_a_inputs"] == PHASE_A and call["credential_limit"] == 9000
-    assert c.loads(call["raw"], canonical=True) == governance["product_inputs"] | PHASE_A | {"static_promotion": None, "mode_canary": None}
+    assert keeper.evidence_aws.reads == [("evidence", key)]
+    assert call["plan_step"] == step and call["phase_a_inputs"] == PHASE_A | PROMOTED and call["credential_limit"] == 9000
+    assert c.loads(call["raw"], canonical=True) == base | PROMOTED | SCHEDULERS[step] | {
+        "static_promotion": OPERATIONAL_PROMOTION, "mode_canary": {"context": "x"}}
 
 
 def test_abertura_do_application_prepare_publica_o_bootstrap_com_binding_do_candidato(monkeypatch):

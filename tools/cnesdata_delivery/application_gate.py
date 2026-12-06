@@ -2749,10 +2749,10 @@ def _phase_b_approval(published):
     approval = c.loads(published["approval.json"], canonical=True)
     delta = approval.get("delta") if type(approval) is dict else None
     mode = delta.get("mode") if type(delta) is dict else None
-    c.require(mode != "established", "phase_b=established_mode_unsupported")
-    c.require(mode == "initial", "phase_b=mode")
-    c.require(type(delta.get("before")) is dict and lc.STATE_MACHINE not in delta["before"],
-              "phase_b=initial_requires_absent_state_machine")
+    c.require(mode in ("initial", "established"), "phase_b=mode")
+    present = type(delta.get("before")) is dict and lc.STATE_MACHINE in delta["before"]
+    c.require(mode != "initial" or (type(delta.get("before")) is dict and not present), "phase_b=initial_requires_absent_state_machine")
+    c.require(mode != "established" or present, "phase_b=established_requires_state_machine")
     return approval
 
 
@@ -2770,7 +2770,9 @@ def api_phase_b_evidence(*, close_raw, prepared, published, moments, admitted_at
 
     Args: close-drain observation bytes, prepared fence package, authenticated B publication and its job/artifact
     moments, API admission, plan-carrier revisions. Returns: canonical phase-b bytes.
-    Raises: ValueError phase_b=<reason>; established mode refuses before anything is built.
+    Raises: ValueError phase_b=<reason>; a B mode that disagrees with the machine in B's before refuses before anything is built.
+    routes.mode is the product's scheduler prior (promote_mode PhaseCContext.prior): initial, since only absent schedulers
+    (phase-c initial) are admitted, whatever B's own initial or established delta.
     """
     approval = _phase_b_approval(published)
     close = c.closed(c.loads(close_raw, canonical=True, limit=1024**2), lc.CLOSE_DRAIN_FIELDS)
@@ -2993,20 +2995,28 @@ def _publish_composed_inputs(keeper, api, run, governance, publication):
     historical = lc.phase_a_originals(keeper.phase_a_originals)
     raw = plan_inputs.compose(name, plan_inputs.base_inputs(governance, historical), static_args, extras)
     return plan_inputs.publish_plan_inputs(keeper=keeper, api=api, run=run, owner=lc.owner_binding(record), plan_step=name, step=step,
-                                           raw=raw, phase_a_inputs=historical["envelope"]["plan"]["phase_a_inputs"],
+                                           raw=raw, phase_a_inputs=plan_inputs.custody_inputs(name, historical),
                                            credential_limit=limits[0], clock=limits[1])
 
 
 def _publish_plan_inputs(keeper, api, run, governance, credential_limit, clock):
-    """P40, before the stage-open marker: the inputs of the plan that opens the stage (bootstrap carries its static_promotion)."""
+    """P40, before the stage-open marker: the inputs of the plan that opens the stage.
+
+    Bootstrap carries its static_promotion; X22: phase plans carry the keeper's published operational pair and promote
+    the Phase A applied unit.
+    """
     from tools.cnesdata_delivery import plan_inputs, stage_wait
     record = keeper.lease.check()
     name, step = stage_wait.first_plan(governance, record["lifecycle"]["stage"])
-    owner, static_args = lc.owner_binding(record), None
+    owner, static_args, extras = lc.owner_binding(record), None, {}
     if name == plan_inputs.BOOTSTRAP_PLAN:
         candidate = _static_candidate(api, run, governance, owner, KeeperGuard(keeper), clock())
         static_args = _static_promotion_args(governance, owner, candidate, clock())
-    return _publish_composed_inputs(keeper, api, run, governance, (name, step, static_args, {}, (credential_limit, clock)))
+    if name in plan_inputs.PHASE_PLANS:
+        extras = {"operational": plan_inputs.published_inputs(keeper=keeper, owner=owner, plan_step=plan_inputs.OPERATIONAL_PLAN,
+                                                              run=run, guard=KeeperGuard(keeper)),
+                  "outputs": lc.phase_a_originals(keeper.phase_a_originals)["envelope"]["apply"]["outputs"]}
+    return _publish_composed_inputs(keeper, api, run, governance, (name, step, static_args, extras, (credential_limit, clock)))
 
 
 def _operational_pending(api, run, governance, guard):

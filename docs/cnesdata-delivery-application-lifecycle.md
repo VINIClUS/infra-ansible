@@ -400,7 +400,16 @@ with a public index. The changes are:
   The operational plan carries the `operational` static_promotion built from the static plan
   and the inventory, and the `mode_canary` object relayed from the static-inventory job
   artifact. Both bind the authenticated candidate, the owner and the application gate pin, with
-  the window of the original application fragment. Every other plan carries only the base.
+  the window of the original application fragment. The phase-b and phase-c plans (X22) carry
+  the operational pair as the keeper published it for the same run, read back from its own
+  namespace and refused unless the rest equals the base. They also promote the Phase A applied
+  unit: the active revision is `processor_task_definition_arns.unit` and the retained set is
+  `retained_after`. phase-c-recovery adds the recovery scheduler revision, and phase-c-audit adds
+  the recovery and audit revisions. Their custody value is Phase A with that promotion. Any
+  other plan carries only the base. The Phase B evidence admits an initial B delta (state
+  machine absent from `before`) or an established one (present). Its `routes.mode` stays
+  initial, because product `promote_mode` reads it as the phase-c scheduler prior and only
+  absent schedulers are admitted.
   `static_plan_sha256` is null only in observer-bootstrap mode, and the carrier binding refuses
   any other pairing.
 - Storage. The keeper session writes `<run>/plan-inputs-<plan step>/inputs.json`, reads it back

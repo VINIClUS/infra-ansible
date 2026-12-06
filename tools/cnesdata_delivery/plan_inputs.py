@@ -128,13 +128,35 @@ def inputs_bytes(base, static_promotion, mode_canary):
 
 BOOTSTRAP_PLAN = "observer-bootstrap-plan"
 OPERATIONAL_PLAN = "application-prepare-operational-plan"
+PHASE_PLANS = {"phase-b-plan": (), "phase-c-recovery-plan": ("recovery",), "phase-c-audit-plan": ("recovery", "audit")}
+
+
+def stage_overrides(plan_step, outputs):
+    """Args: phase plan step, Phase A apply outputs. Returns: the promoted unit, its retained set and the plan's scheduler revisions."""
+    revisions = outputs["processor_task_definition_arns"]
+    active, retained = revisions["unit"], sorted(outputs["retained_after"])
+    c.require(active in retained, "plan_inputs=retained")
+    return {"processor_active_unit_task_definition_arn": active, "processor_retained_unit_task_definition_arns": retained} | {
+        f"scheduler_{name}_task_definition_arn": revisions[name] for name in PHASE_PLANS[plan_step]}
+
+
+def _carried(raw, base):
+    value = c.loads(raw, canonical=True, limit=LIMIT)
+    c.require(type(value) is dict and set(RESERVED) <= set(value)
+              and c.canonical({key: item for key, item in value.items() if key not in RESERVED}) == c.canonical(base),
+              "plan_inputs=carried_base")
+    promotion, canary = value["static_promotion"], value["mode_canary"]
+    c.require(type(promotion) is dict and promotion.get("mode") == "operational" and type(canary) is dict,
+              "plan_inputs=carried_operational")
+    return promotion, canary
 
 
 def compose(plan_step, base, static_args, extras):
-    """The per-plan inputs.json: bootstrap and operational carry a static_promotion, the other plans only the base.
+    """The per-plan inputs.json: bootstrap and operational carry a static_promotion, the phase plans the operational pair.
 
     Args: plan step, base inputs, static_promotion arguments (binding, application_promotion, enabled_until) or None,
-    extras (plan, inventory and mode_canary, operational only). Returns: the canonical bytes. Raises: ValueError plan_inputs=compose.
+    extras (plan, inventory and mode_canary for operational; operational inputs and Phase A outputs for phase plans).
+    Returns: the canonical bytes. Raises: ValueError plan_inputs=<reason>.
     """
     if plan_step == BOOTSTRAP_PLAN:
         c.require(set(extras) == set() and static_args is not None, "plan_inputs=compose")
@@ -144,8 +166,21 @@ def compose(plan_step, base, static_args, extras):
                   and type(extras["mode_canary"]) is dict, "plan_inputs=compose")
         return inputs_bytes(base, static_promotion_input(**static_args, plan=extras["plan"], inventory=extras["inventory"]),
                             extras["mode_canary"])
+    if plan_step in PHASE_PLANS:
+        c.require(set(extras) == {"operational", "outputs"} and static_args is None, "plan_inputs=compose")
+        promotion, canary = _carried(extras["operational"], base)
+        return inputs_bytes(base | stage_overrides(plan_step, extras["outputs"]), promotion, canary)
     c.require(not extras, "plan_inputs=compose")
     return inputs_bytes(base, None, None)
+
+
+def custody_inputs(plan_step, historical):
+    """Args: plan step, the keeper's Phase A originals. Returns: the custody value of the six Phase A inputs in that plan."""
+    phase = historical["envelope"]["plan"]["phase_a_inputs"]
+    if plan_step not in PHASE_PLANS:
+        return phase
+    overrides = stage_overrides(plan_step, historical["envelope"]["apply"]["outputs"])
+    return phase | {key: overrides[key] for key in PHASE_A_KEYS if key in overrides}
 
 
 def require_custody(raw, phase_a_inputs):
@@ -153,6 +188,21 @@ def require_custody(raw, phase_a_inputs):
     value = c.loads(raw, canonical=True, limit=LIMIT)
     c.require(type(value) is dict and all(key in value and c.canonical(value[key]) == c.canonical(phase_a_inputs[key])
                                           for key in PHASE_A_KEYS), "plan_inputs=custody")
+
+
+def _published_key(keeper, owner, plan_step, run):
+    from tools.cnesdata_delivery.lifecycle_runtime import namespace
+    return namespace(keeper.governance, {"source_sha": owner["source_sha"], "step": step_name(plan_step)}, run) + MEMBER
+
+
+def published_inputs(*, keeper, owner, plan_step, run, guard):
+    """X22: the inputs.json this keeper published for a plan step of the same run (its own private namespace).
+
+    Args: original keeper, lease owner, plan step, run, keeper guard. Returns: the stored bytes.
+    """
+    guard.check(20)
+    raw, _ = keeper.evidence_aws.get(keeper.governance["evidence_bucket"], _published_key(keeper, owner, plan_step, run))
+    return raw
 
 
 def publish_plan_inputs(*, keeper, api, run, owner, plan_step, step, raw, phase_a_inputs, credential_limit, clock=None):
@@ -163,17 +213,16 @@ def publish_plan_inputs(*, keeper, api, run, owner, plan_step, step, raw, phase_
     """
     import time
     from tools.cnesdata_delivery import application_gate as gate
-    from tools.cnesdata_delivery.lifecycle_runtime import namespace
     c.require(type(raw) is bytes and 0 < len(raw) <= LIMIT, "plan_inputs=files")
     require_custody(raw, phase_a_inputs)
     guard = gate.KeeperGuard(keeper)
     _consumer_started(api, run, step, guard)
-    prefix = namespace(keeper.governance, {"source_sha": owner["source_sha"], "step": step_name(plan_step)}, run)
+    key = _published_key(keeper, owner, plan_step, run)
     bucket = keeper.governance["evidence_bucket"]
     guard.check(20)
-    keeper.evidence_aws.put(bucket, prefix + MEMBER, raw)
+    keeper.evidence_aws.put(bucket, key, raw)
     guard.check(20)
-    observed, _ = keeper.evidence_aws.get(bucket, prefix + MEMBER)
+    observed, _ = keeper.evidence_aws.get(bucket, key)
     c.require(observed == raw, "plan_inputs=readback")
     index = index_bytes(owner, step=plan_step, files={MEMBER: raw}, source_sha=owner["source_sha"], run=run["id"], attempt=run["run_attempt"])
     return gate._upload_keeper_artifact(keeper, api, run, name=artifact_name(plan_step, run["id"], run["run_attempt"]),
