@@ -25,7 +25,7 @@ Exige systemd-networkd ativo e layout netplan existente. Não reescreve netplan,
 cloud-init, arquivos de outras interfaces ou default routes. Recuperação técnica
 preserva configs de rede em diretórios root-only fora do Git.
 
-Antes da mudança arma timers independentes no PVE (`proxmox_change_guard`) e no
+Antes da mudança arma timers independentes no PVE (`viniclus.infra_core.proxmox_change_guard`) e no
 guest. Eles retiram somente a NIC/arquivo próprios com identidade/readback atual;
 não restauram cegamente arquivos de outras interfaces. Timer pendente bloqueia
 nova operação. Recovery cancela somente pending da NIC própria com valor exato;
@@ -41,8 +41,8 @@ mutação e remove somente os presentes e próprios, inclusive instalação parc
 um arquivo alheio ou com drift bloqueia a reversão. Revalida o MAC do nome declarado
 antes de baixá-lo. Reloads de networkd/udev só acompanham a remoção do respectivo
 arquivo; repetição com ambos ausentes não executa comandos. A política de zona é uma operação manual separada
-pela role existente `network_router`, com `restricted: true`, preservando a política
-completa das zonas antigas. SDN continua pela role `proxmox_sdn` existente.
+pela role `viniclus.infra_core.network_router`, com `restricted: true`, preservando a política
+completa das zonas antigas. SDN continua pela role `viniclus.infra_core.proxmox_sdn`.
 Ver [runbook S1](../../docs/samba-ad-s1.md). Nada se aplica via main.
 
 ## Identidade prévia e reexecução

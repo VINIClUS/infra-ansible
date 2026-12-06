@@ -104,7 +104,7 @@
 
 - name: Arm the existing PVE change guard for exact NIC removal
   ansible.builtin.include_role:
-    name: proxmox_change_guard
+    name: viniclus.infra_core.proxmox_change_guard
     tasks_from: deadman.yml
   vars:
     proxmox_change_guard_action: arm
@@ -200,7 +200,7 @@
 
     - name: Disarm PVE recovery only after guest verification
       ansible.builtin.include_role:
-        name: proxmox_change_guard
+        name: viniclus.infra_core.proxmox_change_guard
         tasks_from: deadman.yml
       vars:
         proxmox_change_guard_action: disarm

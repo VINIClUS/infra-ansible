@@ -5,6 +5,6 @@
   gather_facts: true
   serial: 1
   roles:
-    - role: proxmox_router_vm
+    - role: viniclus.infra_core.proxmox_router_vm
       tags:
         - proxmox_router_vm

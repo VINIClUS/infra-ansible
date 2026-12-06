@@ -54,59 +54,13 @@ $requiredPaths = @(
     "playbooks\linux-baseline.yml",
     "playbooks\monitoring-agent.yml",
     "roles\bootstrap_bridge\tasks\main.yml",
-    "roles\common_base\tasks\main.yml",
-    "roles\ssh_hardening\tasks\main.yml",
-    "roles\firewall_base\tasks\main.yml",
-    "roles\cloudinit_guest\tasks\main.yml",
-    "roles\monitoring_agent\tasks\main.yml",
-    "roles\backup_client\tasks\main.yml",
-    "roles\proxmox_readonly\tasks\main.yml",
-    "roles\proxmox_backup_storage\defaults\main.yml",
-    "roles\proxmox_backup_storage\tasks\main.yml",
-    "roles\proxmox_backup_storage\handlers\main.yml",
-    "roles\proxmox_backup_storage\README.md",
-    "roles\proxmox_firewall\defaults\main.yml",
-    "roles\proxmox_firewall\tasks\main.yml",
-    "roles\proxmox_firewall\tasks\deadman.yml",
-    "roles\proxmox_firewall\README.md",
     "playbooks\proxmox-sdn.yml",
     "playbooks\proxmox-router-vm.yml",
     "playbooks\network-router.yml",
     "playbooks\proxmox-node-routes.yml",
-    "roles\proxmox_change_guard\tasks\ha.yml",
-    "roles\proxmox_change_guard\tasks\deadman.yml",
-    "roles\proxmox_change_guard\README.md",
-    "roles\proxmox_sdn\defaults\main.yml",
-    "roles\proxmox_sdn\tasks\main.yml",
-    "roles\proxmox_sdn\files\sdn-node-check.sh",
-    "roles\proxmox_sdn\README.md",
-    "roles\proxmox_router_vm\defaults\main.yml",
-    "roles\proxmox_router_vm\tasks\main.yml",
-    "roles\proxmox_router_vm\README.md",
-    "roles\network_router\defaults\main.yml",
-    "roles\network_router\tasks\main.yml",
-    "roles\network_router\templates\nftables.conf.j2",
-    "roles\network_router\README.md",
-    "roles\proxmox_node_routes\defaults\main.yml",
-    "roles\proxmox_node_routes\tasks\main.yml",
-    "roles\proxmox_node_routes\README.md",
-    "roles\proxmox_guest_network\defaults\main.yml",
-    "roles\proxmox_guest_network\tasks\main.yml",
-    "roles\proxmox_guest_network\files\guest-probe.sh",
-    "roles\proxmox_guest_network\files\guest-mtu.sh",
-    "roles\proxmox_guest_network\README.md",
     "playbooks\proxmox-guest-network.yml",
-    "roles\proxmox_guest_routes\defaults\main.yml",
-    "roles\proxmox_guest_routes\tasks\main.yml",
-    "roles\proxmox_guest_routes\README.md",
     "playbooks\proxmox-guest-routes.yml",
-    "roles\proxmox_guest_nic\defaults\main.yml",
-    "roles\proxmox_guest_nic\tasks\main.yml",
-    "roles\proxmox_guest_nic\README.md",
     "playbooks\proxmox-guest-nic.yml",
-    "roles\proxmox_lxc_guest\defaults\main.yml",
-    "roles\proxmox_lxc_guest\tasks\main.yml",
-    "roles\proxmox_lxc_guest\README.md",
     "docs\runbook-secret-rotation.md"
 )
 
@@ -154,11 +108,7 @@ if ($envExample -match "(?m)^INFISICAL_SECRET_PATH=") {
 }
 Assert-FileContains -RelativePath "docs\architecture.md" -Pattern "proxmox_backup_storage"
 Assert-FileContains -RelativePath "docs\architecture.md" -Pattern "proxmox_firewall"
-Assert-FileContains -RelativePath "roles\proxmox_firewall\defaults\main.yml" -Pattern "proxmox_firewall_enabled:\s+false"
 Assert-FileContains -RelativePath "docs\safety.md" -Pattern "dead-man"
-foreach ($disabledRole in @("proxmox_sdn", "proxmox_router_vm", "network_router", "proxmox_node_routes", "proxmox_guest_network", "proxmox_guest_routes", "proxmox_guest_nic")) {
-    Assert-FileContains -RelativePath "roles\$disabledRole\defaults\main.yml" -Pattern "$($disabledRole)_enabled:\s+false"
-}
 Assert-FileContains -RelativePath "docs\architecture.md" -Pattern "proxmox_change_guard"
 Assert-FileContains -RelativePath "docs\safety.md" -Pattern "nft --check"
 Assert-FileContains -RelativePath "docs\safety.md" -Pattern "ha-manager set --state"
@@ -168,8 +118,7 @@ Assert-FileContains -RelativePath "docs\safety.md" -Pattern "--limit"
 Assert-FileContains -RelativePath "docs\safety.md" -Pattern "recovery-preflight"
 Assert-FileContains -RelativePath "inventories\example\group_vars\all.yml" -Pattern "pve_token_secret"
 Assert-FileContains -RelativePath "requirements.yml" -Pattern "community\.proxmox"
-Assert-FileContains -RelativePath "roles\proxmox_lxc_guest\defaults\main.yml" -Pattern "proxmox_lxc_guest_enabled:\s+false"
-Assert-FileContains -RelativePath "roles\proxmox_lxc_guest\tasks\main.yml" -Pattern "community\.proxmox\.proxmox"
+Assert-FileContains -RelativePath "requirements.yml" -Pattern "github\.com/VINIClUS/infra-ansible-core\.git"
 Assert-FileContains -RelativePath "playbooks\provision-ansible-controller.yml" -Pattern "ansible_controller_bootstrap"
 Assert-FileContains -RelativePath "requirements.yml" -Pattern "community\.postgresql"
 Assert-FileContains -RelativePath "tools\ansible\requirements-image.txt" -Pattern '(?m)^proxmoxer==2\.3'

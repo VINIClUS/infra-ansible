@@ -1,0 +1,4 @@
+---
+# Installed collections are linted in their own repositories.
+exclude_paths:
+  - .ansible/

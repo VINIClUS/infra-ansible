@@ -6,5 +6,5 @@
   roles:
     - role: semaphore_controller
       tags: [semaphore_controller]
-    - role: monitoring_agent
+    - role: viniclus.infra_core.monitoring_agent
       tags: [monitoring_agent]

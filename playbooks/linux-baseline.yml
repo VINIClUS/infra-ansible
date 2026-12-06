@@ -3,6 +3,6 @@
   hosts: linux_guests
   gather_facts: true
   roles:
-    - common_base
-    - ssh_hardening
-    - firewall_base
+    - viniclus.infra_core.common_base
+    - viniclus.infra_core.ssh_hardening
+    - viniclus.infra_core.firewall_base

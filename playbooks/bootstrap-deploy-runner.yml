@@ -4,13 +4,13 @@
   gather_facts: true
   serial: 1
   roles:
-    - role: common_base
+    - role: viniclus.infra_core.common_base
       tags: [common_base]
-    - role: ssh_hardening
+    - role: viniclus.infra_core.ssh_hardening
       tags: [ssh_hardening]
-    - role: github_actions_runner
+    - role: viniclus.infra_core.github_actions_runner
       tags: [github_actions_runner]
     - role: cnesdata_deployer
       tags: [cnesdata_deployer]
-    - role: monitoring_agent
+    - role: viniclus.infra_core.monitoring_agent
       tags: [monitoring_agent]

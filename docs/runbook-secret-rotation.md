@@ -128,7 +128,7 @@ other order causes an outage.
   `inventories/prod/group_vars/local_validation/cloudflare_access.yml`
   as `cloudflare_access_service_token_id` — this must be kept in sync
   with the vault's client ID or the health-check policy
-  (`roles/cloudflare_access_application`, the `health` application's
+  (`viniclus.infra_core.cloudflare_access_application`, the `health` application's
   `service_token.token_id` policy include) will reference a token that
   no longer exists.
 - **Regenerate** (via `cloudflare_api_token`, itself in
@@ -165,7 +165,7 @@ Two **separate** credential pairs exist for two separate Proxmox API
 tokens — do not confuse them:
 
 - **`group_vars/proxmox_provisioners/vault.yml`** — used by
-  `roles/proxmox_lxc_guest` to create the ansible-controller and
+  `viniclus.infra_core.proxmox_lxc_guest` to create the ansible-controller and
   deploy-runner LXCs. Rotate by creating a new API token on the Proxmox
   node for the same user/role, updating the vault, and revoking the old
   token in the Proxmox UI (Datacenter → Permissions → API Tokens) once a

@@ -6,6 +6,18 @@ import pytest
 from jinja2 import Environment, FileSystemLoader
 
 ROOT = Path(__file__).resolve().parents[1]
+COLLECTION_PATHS = (ROOT / ".ansible/collections", Path.home() / ".ansible/collections",
+                    Path("/usr/share/ansible/collections"))
+
+
+def core_role(name):
+    """A role of the pinned viniclus.infra_core, installed from requirements.yml."""
+    for base in COLLECTION_PATHS:
+        role = base / "ansible_collections/viniclus/infra_core/roles" / name
+        if role.is_dir():
+            return role
+    pytest.fail("viniclus.infra_core is not installed: ansible-galaxy collection install -r requirements.yml "
+                "-p .ansible/collections")
 
 
 def module():
@@ -62,7 +74,7 @@ def test_persistent_network_matches_mac_without_default_route_or_dns():
 
 
 def render():
-    env = Environment(loader=FileSystemLoader(ROOT / "roles/network_router/templates"))
+    env = Environment(loader=FileSystemLoader(core_role("network_router") / "templates"))
     env.filters["bool"] = bool
     values = {"ansible_managed": "test", "network_router_wan_interface": "eth0", "network_router_lan_cidr": "192.0.2.0/24",
               "network_router_admin_sources": ["192.0.2.25/32"], "network_router_pve_nodes": [],
@@ -104,10 +116,10 @@ def test_manual_entrypoints_have_disabled_defaults_and_one_narrow_tag():
 
 def test_restricted_identity_zone_has_no_dnsmasq_listener():
     import yaml
-    env = Environment(loader=FileSystemLoader(ROOT / "roles/network_router/templates"))
+    env = Environment(loader=FileSystemLoader(core_role("network_router") / "templates"))
     import re
     env.filters["regex_replace"] = lambda value, pattern, replacement: re.sub(pattern, replacement, value)
-    values = yaml.safe_load((ROOT / "roles/network_router/defaults/main.yml").read_text())
+    values = yaml.safe_load((core_role("network_router") / "defaults/main.yml").read_text())
     values["ansible_managed"] = "test"
     values["network_router_zones"] = {"ops": {"interface": "eth2"}, "identity": {"interface": "eth4", "restricted": True}}
     text = env.get_template("dnsmasq.conf.j2").render(**values)

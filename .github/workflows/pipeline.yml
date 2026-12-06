@@ -164,11 +164,6 @@ jobs:
           set -euo pipefail
           pwsh -NoProfile -File tests/Validate-InfraAnsibleScaffold.ps1
           pwsh -NoProfile -File tests/Validate-AnsibleContainer.ps1
-          pwsh -NoProfile -File tests/Validate-ProxmoxBackupStorageRole.ps1
-
-      - name: Validate reusable runner role matrix
-        shell: pwsh
-        run: pwsh -NoProfile -File tests/Validate-GitHubRunnerMatrix.ps1
 
       - name: Parse the public example inventory
         shell: bash

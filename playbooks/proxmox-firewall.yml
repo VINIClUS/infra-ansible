@@ -5,6 +5,6 @@
   gather_facts: true
   serial: 1
   roles:
-    - role: proxmox_firewall
+    - role: viniclus.infra_core.proxmox_firewall
       tags:
         - proxmox_firewall
