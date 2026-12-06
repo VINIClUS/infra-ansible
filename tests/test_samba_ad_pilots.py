@@ -205,7 +205,8 @@ def test_public_bootstrap_loads_actual_dependencies_and_stays_below_exec_limit(w
     env.filters["samba_ad_pilot_pack_sources"]=lambda v:base64.b64encode(zlib.compress(json.dumps(v).encode(),9)).decode()
     code=env.from_string(template.read_text()).render(role_path=str(template.parent.parent),
         lookup=lambda _,p:Path(p).read_text())
-    assert len(code.encode()) < 120000
+    # One argv element is capped by Linux MAX_ARG_STRLEN (131072); keep a margin.
+    assert len(code.encode()) < 128000
     r, manifest=pilot_request(windows)
     wire={"schema":"samba-ad-pilot-wire/v1","request":r,"manifest":manifest,"credentials":None,
           "dc_records":[],"directory":None,"probe":None}

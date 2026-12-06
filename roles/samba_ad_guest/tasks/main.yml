@@ -79,6 +79,15 @@
         exec({{ lookup('ansible.builtin.file', playbook_dir ~ '/../tools/samba_ad/ca_substrate.py') | to_json }},
              ca_evidence.__dict__)
         sys.modules[ca_evidence.__name__] = ca_evidence
+        # contract.validate_manifest imports tools.samba_ad.pki_profiles (stdlib-only).
+        for name in ['tools', 'tools.samba_ad']:
+            package = types.ModuleType(name)
+            package.__path__ = []
+            sys.modules[name] = package
+        profiles = types.ModuleType('tools.samba_ad.pki_profiles')
+        exec({{ lookup('ansible.builtin.file', playbook_dir ~ '/../tools/samba_ad/pki_profiles.py') | to_json }},
+             profiles.__dict__)
+        sys.modules[profiles.__name__] = profiles
         contract = types.ModuleType('s0_contract')
         exec({{ lookup('ansible.builtin.file', playbook_dir ~ '/../tools/samba_ad/contract.py') | to_json }},
              contract.__dict__)

@@ -1,5 +1,5 @@
 {% set bundle = namespace(sources={}) %}
-{% for name in ['compatibility', 'contract', 'pilot_substrate', 'guest', 'pki', 'pki_contract', 'pki_files', 'pki_runtime', 'domain', 'domain_source', 'domain_network', 'domain_services', 'pilot_baseline_catalog', 'pilot_baseline', 'pilots', 'pilots_dc'] %}
+{% for name in ['compatibility', 'pki_profiles', 'contract', 'pilot_substrate', 'guest', 'pki', 'pki_contract', 'pki_files', 'pki_runtime', 'domain', 'domain_source', 'domain_network', 'domain_services', 'pilot_baseline_catalog', 'pilot_baseline', 'pilots', 'pilots_dc'] %}
 {% set _ = bundle.sources.update({name: lookup('ansible.builtin.file', role_path ~ '/../../tools/samba_ad/' ~ name ~ '.py')}) %}
 {% endfor %}
 {% set clients = {'linux': lookup('ansible.builtin.file', role_path ~ '/../../tools/samba_ad/pilot_linux.py'),
