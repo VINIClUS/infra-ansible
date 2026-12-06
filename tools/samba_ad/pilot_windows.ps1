@@ -247,7 +247,14 @@ try {
         try {
             Assert-Domain $ldap $R
             $short=$R.substrate.resource.name.Split('.')[0].ToUpperInvariant()
-            $accounts=Search-Directory $ldap $R.ou ('(sAMAccountName=' + $short + '$)') @('description','objectGUID')
+            try {
+                $accounts=Search-Directory $ldap $R.ou ('(sAMAccountName=' + $short + '$)') @('description','objectGUID')
+            } catch [DirectoryServices.Protocols.DirectoryOperationException] {
+                # A join dry run does not create the pilot OU; only that case may see it absent.
+                if ($observed.member -or $R.apply -or $null -eq $_.Exception.Response -or
+                    $_.Exception.Response.ResultCode -ne [DirectoryServices.Protocols.ResultCode]::NoSuchObject) { throw }
+                $accounts=[pscustomobject]@{Entries=@()}
+            }
             if (-not $observed.member) {
                 Assert-S6 ($R.action -eq 'join' -and $wire.directory.action -eq 'join')
                 if ($R.apply) {

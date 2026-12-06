@@ -251,8 +251,13 @@ def execute(w):
     peer = ldap_connection(r, manifest, credentials, r["dcs"]["dc02"])
     peer.unbind_s()
     try:
-        accounts = conn.search_s(r["ou"], ldap.SCOPE_SUBTREE,
-                    "(sAMAccountName=" + r["substrate"]["resource"]["name"].split(".")[0] + "$)", ["description", "objectGUID"])
+        try:
+            accounts = conn.search_s(r["ou"], ldap.SCOPE_SUBTREE,
+                        "(sAMAccountName=" + r["substrate"]["resource"]["name"].split(".")[0] + "$)", ["description", "objectGUID"])
+        except ldap.NO_SUCH_OBJECT:
+            # A join dry run does not create the pilot OU; only that case may see it absent.
+            if member or r["apply"]: raise
+            accounts = []
         if not member:
             require(r["action"] == "join")
             if r["apply"]:

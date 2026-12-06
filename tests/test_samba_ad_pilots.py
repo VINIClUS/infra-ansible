@@ -313,6 +313,29 @@ def test_join_probe_fails_tls_before_it_can_return_identity_for_secret_release(m
         pilot_linux.execute({"request":r,"manifest":manifest,"mode":"probe","nonce":"test","credentials":None})
 
 
+@pytest.mark.parametrize("apply", [False, True])
+def test_linux_join_tolerates_absent_pilot_ou_only_in_dry_run(monkeypatch, apply):
+    import sys
+    import types
+    from tools.samba_ad import pilot_linux
+    r,manifest=pilot_request(); r["action"]="join"; r["apply"]=apply
+    class NoSuchObject(Exception): pass
+    class Connection:
+        def search_s(self,*a): raise NoSuchObject()
+        def unbind_s(self): pass
+    monkeypatch.setitem(sys.modules,"ldap",types.SimpleNamespace(NO_SUCH_OBJECT=NoSuchObject,SCOPE_SUBTREE=2,SCOPE_BASE=0))
+    monkeypatch.setattr(pilot_linux,"inspect",lambda _: (False,{"files":{}}))
+    monkeypatch.setattr(pilot_linux,"tls",lambda _: None)
+    monkeypatch.setattr(pilot_linux,"ldap_connection",lambda *a: Connection())
+    monkeypatch.setattr(pilot_linux,"authentication",lambda *a: None)
+    wire={"request":r,"manifest":manifest,"mode":"execute","nonce":"test",
+          "credentials":{"username":"pilot-user","password":"SENTINEL"},"directory":{"action":"join"}}
+    if apply:
+        with pytest.raises(NoSuchObject): pilot_linux.execute(wire)
+    else:
+        assert pilot_linux.execute(wire)=={"nonce":"test","state":"checked","changed":False}
+
+
 @pytest.mark.parametrize('configured', ['AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE', 'invalid-uuid'])
 def test_uuid_guard_rejects_equivalent_uppercase_and_invalid_identity(configured):
     from tools.samba_ad import guest
