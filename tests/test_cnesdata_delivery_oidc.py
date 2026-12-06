@@ -840,8 +840,8 @@ DEFAULT_DOCUMENT_SHA256 = {
     "plain": {
         'aws_iam_policy.delivery_session["deploy"]': "c8d9d0a6c4181dfb1ad7c1f652be74bbc0f085b9cfbfb41c0a2bbb2436391fb4",
         'aws_iam_policy.delivery_session["plan"]': "eeb6af9834643b16646098c769763ca8aa7751fb3ab320f65103cd649450b872",
-        'aws_iam_role_policy.delivery["deploy"]': "4591c7906cf45c0537fe41827f7bb42d9ea0e64705d37d222d6fc1eff37cde38",
-        'aws_iam_role_policy.delivery["plan"]': "baa4148cc931648238ea6d83442948f8c4fc537c0b78e9105d6744d1c759b820",
+        'aws_iam_role_policy.delivery["deploy"]': "46a19b36c7ee40173c64e6fd79428a0324af086fff37278388168ea62790c09e",
+        'aws_iam_role_policy.delivery["plan"]': "c5102ffa676ce77f78f9f4c550e88fa9cbf852838aef768045217dfb4c719d03",
     },
     "app": {
         "aws_iam_policy.application_ops_session[0]": "a0aa515ffebe8a51ef07b73456cd28a21fb39ecbb7d4507ec5cb19e68b2835e4",
@@ -849,8 +849,8 @@ DEFAULT_DOCUMENT_SHA256 = {
         'aws_iam_policy.delivery_session["deploy"]': "c8d9d0a6c4181dfb1ad7c1f652be74bbc0f085b9cfbfb41c0a2bbb2436391fb4",
         'aws_iam_policy.delivery_session["plan"]': "eeb6af9834643b16646098c769763ca8aa7751fb3ab320f65103cd649450b872",
         "aws_iam_role_policy.application[0]": "6d3d444c88531a34cb0e57c3f60528159d03cef40aeb380c47e13edeef804e65",
-        'aws_iam_role_policy.delivery["deploy"]': "cfeca27853eace4064199347a96946de00d80bfe54cfc0ace452880eaf0f12de",
-        'aws_iam_role_policy.delivery["plan"]': "7d4c929bd45b55ea5f31454cd3fe50b95198aa98ababdeea4bd5e096f401e056",
+        'aws_iam_role_policy.delivery["deploy"]': "05288fdf5b728205ac2dd58b2fec4ad9470a384746078c7a74d932322062e29f",
+        'aws_iam_role_policy.delivery["plan"]': "ab514a9e0af37da3ea976f3403ced5976a4bef806db31f26386d51d22a49753f",
     },
 }
 EVIDENCE_BUCKET = "arn:aws:s3:::synthetic-evidence"
@@ -1198,6 +1198,20 @@ def test_native_reads_without_iam_resource_type_are_global_reads(native):
             assert decision(identity, action, resource) == "Allow", (role, action)
             assert decision(managed, action, resource) == "Allow", (role, action)
 
+
+
+VALIDATE_MACHINE = ("states:ValidateStateMachineDefinition", "arn:aws:states:us-east-2:111122223333:stateMachine:*")
+
+
+def test_native_plano_e_deploy_validam_a_definicao_da_maquina_sem_arn_de_maquina(native):
+    """X24: o provider valida a definicao alterada da state machine no plan (S28 phase-b, AccessDenied em stateMachine:*)."""
+    from fixtures.cnesdata_iam_evaluation import decision
+    resources, _ = render(native, variables(), "validate-machine")
+    action, resource = VALIDATE_MACHINE
+    for role in ("plan", "deploy"):
+        identity, managed = rendered_policies(resources, role)
+        assert decision(identity, action, resource) == "Allow", role
+        assert decision(managed, action, resource) == "Allow", role
 
 @pytest.mark.parametrize("listed", ["mixed", "without-bucket"])
 def test_native_session_object_lock_statement_holds_only_s3_bucket_arns(native, listed):
