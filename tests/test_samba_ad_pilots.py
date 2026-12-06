@@ -16,8 +16,11 @@ def test_membership_never_adopts_or_rejoins_an_unowned_account():
     m = mod()
     assert m.membership_action(False, None, "owned", "S-1-5-21-1-2-3", None) == "join"
     assert m.membership_action(True, "owned", "owned", "S-1-5-21-1-2-3", "S-1-5-21-1-2-3") == "verify"
+    # Resume this request's own reservation after a failed client join.
+    assert m.membership_action(False, "owned", "owned", "S-1-5-21-1-2-3", "S-1-5-21-1-2-3") == "join"
     for member, owner, sid in [(False, "foreign", None), (True, "foreign", "S-1-5-21-1-2-3"),
-                                (True, "owned", "S-1-5-21-4-5-6"), (False, "owned", None)]:
+                                (True, "owned", "S-1-5-21-4-5-6"), (False, "owned", None),
+                                (False, "owned", "S-1-5-21-4-5-6"), (False, "foreign", "S-1-5-21-1-2-3")]:
         with pytest.raises(ValueError):
             m.membership_action(member, owner, "owned", "S-1-5-21-1-2-3", sid)
 
@@ -497,3 +500,19 @@ def test_windows_script_parses_without_running_or_modifying_host():
         "'"+str(root/"tools/samba_ad/pilot_windows.ps1")+"',[ref]$t,[ref]$e);"+
         "$e | ForEach-Object {$_.Message};if($e.Count){exit 1}"],capture_output=True,text=True,timeout=20)
     assert result.returncode==0,result.stdout+result.stderr
+
+
+@pytest.mark.parametrize("line,ok", [
+    ("25E7CA68,2620:2d:4002:1::3123,3,1796594586.27,0.00245,0.001,0.002,1.0,0.0,0.1,0.02,0.01,64.5,Normal", True),
+    ("25E7CA68,192.0.2.1,3,1796594586.27,2.5,0.001,0.002,1.0,0.0,0.1,0.02,0.01,64.5,Normal", False),
+    ("25E7CA68,192.0.2.1,16,1796594586.27,0.1,0.001,0.002,1.0,0.0,0.1,0.02,0.01,64.5,Normal", False),
+    ("25E7CA68,192.0.2.1,3,1796594586.27,0.1,0.001,0.002,1.0,0.0,0.1,0.02,0.01,64.5,Not synchronised", False),
+])
+def test_linux_tls_reads_chrony_stratum_and_system_offset_columns(monkeypatch,line,ok):
+    from tools.samba_ad import pilot_linux
+    r,_=pilot_request(); r["dcs"]={}
+    monkeypatch.setattr(pilot_linux,"command",lambda argv,*a,**k: (line+"\n").encode())
+    monkeypatch.setattr(pilot_linux.ssl,"create_default_context",lambda **_: type("C",(),{})())
+    if ok: pilot_linux.tls(r)
+    else:
+        with pytest.raises(ValueError): pilot_linux.tls(r)

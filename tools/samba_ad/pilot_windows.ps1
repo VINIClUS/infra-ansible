@@ -166,7 +166,11 @@ function Open-Directory($DC, $Credential) {
     $ldap.SessionOptions.ReferralChasing = [DirectoryServices.Protocols.ReferralChasingOptions]::None
     $pin = $DC.certificate_sha256
     $ldap.SessionOptions.VerifyServerCertificate = { param($connection,$certificate)
-        return (Hash-Bytes $certificate.GetRawCertData()) -ceq $pin
+        # Inline: a GetNewClosure() module scope cannot see script-scope functions.
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try { $hash = [BitConverter]::ToString($sha.ComputeHash($certificate.GetRawCertData())).Replace('-','').ToLowerInvariant() }
+        finally { $sha.Dispose() }
+        return $hash -ceq $pin
     }.GetNewClosure()
     $ldap.Bind()
     return $ldap
@@ -271,7 +275,13 @@ try {
                     Write-State @{owner=$R.substrate.compatibility.data.target_sha256; uuid=$R.identity.uuid;
                         machine_id=$R.identity.machine_id; sid=$R.sid; member=$true; computer_guid=$guid; licensing=$observed.licensing}
                     $state='joined_reboot_required'; $changed=$true
-                } else { Assert-S6 ($accounts.Entries.Count -eq 0) }
+                } elseif ($accounts.Entries.Count -ne 0) {
+                    # Dry run over this request's own reservation from an earlier failed join.
+                    Assert-S6 ($accounts.Entries.Count -eq 1)
+                    Assert-S6 ([string]$accounts.Entries[0].Attributes['description'][0] -ceq $wire.directory.owner)
+                    $guid=([BitConverter]::ToString([byte[]]$accounts.Entries[0].Attributes['objectGUID'][0])).Replace('-','').ToLowerInvariant()
+                    Assert-S6 ($guid -ceq $wire.directory.computer_guid)
+                }
             } else {
                 Assert-S6 ($wire.directory.action -eq 'verify' -and $accounts.Entries.Count -eq 1)
                 Assert-S6 ([string]$accounts.Entries[0].Attributes['description'][0] -ceq $wire.directory.owner)

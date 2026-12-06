@@ -133,6 +133,8 @@ def directory(r, manifest, probe):
     if action == "join":
         require(r["action"] == "join")
         if not ous: db.add({"dn": r["ou"], "objectClass": ["top", "organizationalUnit"], "description": owner})
+        if found is not None:  # resume our own reservation; owner and SID already proven
+            return {"owner": owner, "action": action, "computer_dn": dn, "computer_guid": guid, "changed": False}
         # Atomic add reserves a NEW account. Carry the measured GUID to the
         # client; a collision aborts rather than resetting a foreign account.
         db.add({"dn": dn, "objectClass": ["top", "person", "organizationalPerson", "user", "computer"],

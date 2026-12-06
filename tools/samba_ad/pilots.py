@@ -135,7 +135,9 @@ def membership_action(member, owner, expected_owner, expected_sid, actual_sid):
     if member:
         require(owner == expected_owner and actual_sid == expected_sid)
         return "verify"
-    require(owner is None and actual_sid is None)
+    # No account, or this request's own reservation left by a join whose client
+    # step failed: resume it. Foreign or wrong-domain accounts are never adopted.
+    require((owner is None and actual_sid is None) or (owner == expected_owner and actual_sid == expected_sid))
     return "join"
 
 

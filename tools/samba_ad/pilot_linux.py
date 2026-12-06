@@ -144,8 +144,9 @@ def tls(r):
             with context.wrap_socket(raw, server_hostname=dc["fqdn"]) as conn:
                 require(hashlib.sha256(conn.getpeercert(binary_form=True)).hexdigest() == dc["certificate_sha256"])
     tracking = command(["chronyc", "-c", "tracking"]).decode().strip().split(",")
-    require(len(tracking) >= 13 and tracking[-1] == "Normal" and 1 <= int(tracking[1]) <= 15
-            and abs(float(tracking[3])) <= 1.0)
+    # CSV: refid,refname,stratum,reftime,system_offset,last_offset,...,leap
+    require(len(tracking) >= 14 and tracking[-1] == "Normal" and 1 <= int(tracking[2]) <= 15
+            and abs(float(tracking[4])) <= 1.0)
 
 
 def ldap_connection(r, manifest, credentials, dc):
@@ -278,7 +279,8 @@ def execute(w):
                 write("/var/lib/samba-ad-pilot/state.json", json.dumps(previous))
                 command(["systemctl", "enable", "--now", "sssd"])
                 command(["systemctl", "restart", "sssd"])
-            else: require(not accounts)
+            else: require(not accounts or (len(accounts) == 1 and accounts[0][1].get("description") == [d["owner"].encode()]
+                                         and accounts[0][1]["objectGUID"][0].hex() == d["computer_guid"]))
         else:
             require(len(accounts) == 1 and accounts[0][1].get("description") == [d["owner"].encode()])
             require(accounts[0][1]["objectGUID"][0].hex() == previous["computer_guid"] == d["computer_guid"])
