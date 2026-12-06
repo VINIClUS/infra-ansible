@@ -29,9 +29,21 @@ mode-0600 root files, and all secret-bearing tasks use `no_log`.
 At deployment time the boundary locks the mode-0600 regular file
 `/run/infra-ansible/deploy.lock` inside a root-only mode-0700 runtime
 directory, validates public `main`, updates private
-inventory `main`, runs both private inventory validators, records its exact
-commit, and then runs only the fixed controller, edge, and Cloudflare Access
-sequence. Every run decrypts the inventory's ansible-vault group_vars through
+inventory `main`, runs both private inventory validators, installs the shared
+core collection, records its exact commit, and then runs only the fixed
+controller, edge, and Cloudflare Access sequence.
+
+The core collection (`viniclus.infra_core`) comes only from the URL hard-coded
+in the boundary, at the `X.Y.Z` tag pinned by the checked-out
+`requirements.yml`. The boundary resolves that tag to its commit with
+`git ls-remote`, refuses a tag that points elsewhere than when this controller
+first saw it (`/var/lib/infra-ansible-deploy/core-tags.json`), installs that
+exact commit with `--no-deps` into the git-ignored
+`/srv/infra-ansible/.ansible/collections`, and requires the installed
+`MANIFEST.json` to declare the pinned version. The installed boundary is a copy:
+after changing `tools/deploy/infra_ansible_deploy.py`, rerun this role
+(`--tags infra_ansible_deployer`) before relying on the change, and never fix
+per-release data (versions, role lists) in that script. Every run decrypts the inventory's ansible-vault group_vars through
 `--vault-password-file`; secret values never appear as command-line
 arguments. A failure after the controller switch invokes the fixed rollback
 playbook before the original failure is returned.

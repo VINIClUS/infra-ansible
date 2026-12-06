@@ -41,6 +41,16 @@ GITHUB_MAIN_URL = (
     "https://api.github.com/repos/VINIClUS/infra-ansible/git/ref/heads/main"
 )
 EXTERNAL_HEALTH_URL = "https://ansible.vinisantana.com/api/ping"
+# The shared core collection. Only this URL may be installed by root, and only
+# at the X.Y.Z tag pinned by the checked-out requirements.yml. Nothing here may
+# change per release: the installed copy of this script is refreshed by hand.
+CORE_REPO_URL = "https://github.com/VINIClUS/infra-ansible-core.git"
+CORE_NAMESPACE = "viniclus"
+CORE_NAME = "infra_core"
+CORE_VERSION_RE = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
+REQUIREMENTS_PATH = "/srv/infra-ansible/requirements.yml"
+CORE_COLLECTIONS_PATH = "/srv/infra-ansible/.ansible/collections"
+CORE_TAGS_PATH = "/var/lib/infra-ansible-deploy/core-tags.json"
 
 
 class RunSpec(NamedTuple):
@@ -299,15 +309,138 @@ def prepare_private_inventory(
     return inventory_sha
 
 
-def record_inventory_state(
-    requested_sha: str, inventory_sha: str, path: str = STATE_PATH
+def read_core_pin(path: str = REQUIREMENTS_PATH) -> str:
+    """Return the core version pinned by the checked-out requirements.yml."""
+
+    document = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+    collections = document.get("collections") if isinstance(document, dict) else None
+    if not isinstance(collections, list):
+        raise ValueError("requirements.yml has no collections list")
+    pins = [
+        entry
+        for entry in collections
+        if isinstance(entry, dict) and entry.get("name") == CORE_REPO_URL
+    ]
+    if len(pins) != 1:
+        raise ValueError("requirements.yml must pin the core collection exactly once")
+    pin = pins[0]
+    if set(pin) != {"name", "type", "version"} or pin["type"] != "git":
+        raise ValueError("core collection pin must be exactly name, type: git and version")
+    version = pin["version"]
+    if not isinstance(version, str) or not CORE_VERSION_RE.fullmatch(version):
+        raise ValueError("core collection version must be an exact X.Y.Z tag")
+    return version
+
+
+def resolve_core_tag(
+    version: str,
+    run: Callable[..., subprocess.CompletedProcess[str]],
+    base_env: Mapping[str, str],
+) -> str:
+    """Resolve the pinned tag to the one commit it names on the core remote."""
+
+    if not CORE_VERSION_RE.fullmatch(version):
+        raise ValueError("core collection version must be an exact X.Y.Z tag")
+    tag_ref = f"refs/tags/{version}"
+    peeled_ref = f"{tag_ref}^{{}}"
+    output = _run_checked(
+        run,
+        ["git", "ls-remote", "--tags", CORE_REPO_URL, tag_ref, peeled_ref],
+        _base_child_env(base_env),
+    )
+    refs: dict[str, str] = {}
+    for line in output.splitlines():
+        sha, _, ref = line.partition("\t")
+        if ref in refs:
+            raise ValueError(f"core tag {version} was listed twice")
+        refs[ref] = sha
+    commit = refs.get(peeled_ref, refs.get(tag_ref))
+    if set(refs) - {tag_ref, peeled_ref} or commit is None or not SHA_RE.fullmatch(commit):
+        raise ValueError(f"core tag {version} did not resolve to exactly one commit")
+    return commit
+
+
+def pin_core_tag(version: str, commit: str, path: str = CORE_TAGS_PATH) -> None:
+    """Refuse a tag that moved since this controller first saw it."""
+
+    try:
+        seen = json.loads(Path(path).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        seen = {}
+    if not isinstance(seen, dict):
+        raise ValueError("core tag record is not a mapping")
+    if version in seen:
+        if seen[version] != commit:
+            raise ValueError(
+                f"core tag {version} moved from {seen[version]} to {commit}"
+            )
+        return
+    _write_private_json(path, {**seen, version: commit})
+
+
+def install_core_collection(
+    version: str,
+    commit: str,
+    run: Callable[..., subprocess.CompletedProcess[str]],
+    base_env: Mapping[str, str],
+    *,
+    collections_path: str = CORE_COLLECTIONS_PATH,
 ) -> None:
+    """Install exactly the resolved commit and check what it declares."""
+
+    if not SHA_RE.fullmatch(commit):
+        raise ValueError("core commit must be exactly 40 lowercase hex characters")
+    _run_checked(
+        run,
+        [
+            "ansible-galaxy",
+            "collection",
+            "install",
+            "--no-deps",
+            "--force",
+            "--collections-path",
+            collections_path,
+            f"git+{CORE_REPO_URL},{commit}",
+        ],
+        _base_child_env(base_env),
+        cwd=PUBLIC_REPO_ROOT,
+    )
+    manifest = Path(
+        collections_path, "ansible_collections", CORE_NAMESPACE, CORE_NAME, "MANIFEST.json"
+    )
+    info = json.loads(manifest.read_text(encoding="utf-8")).get("collection_info")
+    installed = (
+        (info.get("namespace"), info.get("name"), info.get("version"))
+        if isinstance(info, dict)
+        else None
+    )
+    if installed != (CORE_NAMESPACE, CORE_NAME, version):
+        raise ValueError(
+            f"installed core collection {installed} does not match the pinned {version}"
+        )
+
+
+def prepare_core_collection(
+    run: Callable[..., subprocess.CompletedProcess[str]],
+    base_env: Mapping[str, str],
+    *,
+    requirements_path: str = REQUIREMENTS_PATH,
+    tags_path: str = CORE_TAGS_PATH,
+    collections_path: str = CORE_COLLECTIONS_PATH,
+) -> str:
+    version = read_core_pin(requirements_path)
+    commit = resolve_core_tag(version, run, base_env)
+    pin_core_tag(version, commit, tags_path)
+    install_core_collection(
+        version, commit, run, base_env, collections_path=collections_path
+    )
+    return version
+
+
+def _write_private_json(path: str, document: Mapping[str, str]) -> None:
     destination = Path(path)
     destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    payload = json.dumps(
-        {"infra_sha": requested_sha, "inventory_sha": inventory_sha},
-        sort_keys=True,
-    )
+    payload = json.dumps(document, sort_keys=True)
     file_descriptor, temporary_path = tempfile.mkstemp(
         dir=destination.parent, prefix=f".{destination.name}."
     )
@@ -324,6 +457,14 @@ def record_inventory_state(
         except FileNotFoundError:
             pass
         raise
+
+
+def record_inventory_state(
+    requested_sha: str, inventory_sha: str, path: str = STATE_PATH
+) -> None:
+    _write_private_json(
+        path, {"infra_sha": requested_sha, "inventory_sha": inventory_sha}
+    )
 
 
 def build_playbook_invocation(
@@ -480,6 +621,7 @@ def deploy_requested_sha(
         inventory_sha = prepare_private_inventory(
             run, environment, vault_password_file=VAULT_PASSWORD_FILE
         )
+        prepare_core_collection(run, environment)
         record_inventory_state(requested_sha, inventory_sha)
 
         def playbook_runner(run_spec: RunSpec) -> None:

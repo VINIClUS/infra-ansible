@@ -37,6 +37,24 @@ Este repositorio contem codigo Ansible generico para operar a infraestrutura:
 - Este repositorio guarda somente contratos, paths e nomes de chaves, nunca
   valores. Tokens e access keys devem vir do runtime seguro do perfil correto.
 
+## Núcleo compartilhado
+
+Os roles genéricos de base Linux e Proxmox estão sendo publicados na collection
+`viniclus.infra_core`, no repositório
+[`infra-ansible-core`](https://github.com/VINIClUS/infra-ansible-core), com tags
+`X.Y.Z`. Este repositório e os repos de domínio extraídos dele a consomem pelo
+`requirements.yml`, fixando uma tag:
+
+```bash
+ansible-galaxy collection install -r requirements.yml -p .ansible/collections
+```
+
+O `ansible.cfg` procura primeiro em `.ansible/collections` (ignorado pelo git).
+No controller, o deploy instala exatamente a tag fixada nesse caminho antes do
+primeiro playbook (ver `roles/infra_ansible_deployer/README.md`). Para subir de
+versão, publique a tag no `infra-ansible-core` e mude só o `version` no
+`requirements.yml`.
+
 ## Validacao
 
 O [contrato Samba AD DC S0](docs/samba-ad-contract.md) define dados inertes,

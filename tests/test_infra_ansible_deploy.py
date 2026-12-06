@@ -1,4 +1,6 @@
+import json
 import os
+import re
 import stat
 import subprocess
 import threading
@@ -491,3 +493,211 @@ def test_role_installs_only_the_narrow_root_boundary():
     assert "ANSIBLE_EDGE_SSH_PRIVATE_KEY" in readme
     assert "/etc/infra-ansible-deploy/edge-ssh-key" in readme
     assert "/etc/infra-ansible-deploy/vault-pass" in readme
+
+
+CORE_REQUIREMENTS = """---
+collections:
+  - name: ansible.posix
+  - name: https://github.com/VINIClUS/infra-ansible-core.git
+    type: git
+    version: 1.0.0
+"""
+CORE_COMMIT = "c" * 40
+
+
+def write_requirements(tmp_path, text):
+    path = tmp_path / "requirements.yml"
+    path.write_text(text, encoding="utf-8")
+    return str(path)
+
+
+def test_core_pin_is_read_only_from_the_fixed_url_entry(tmp_path):
+    assert deploy.read_core_pin(write_requirements(tmp_path, CORE_REQUIREMENTS)) == "1.0.0"
+
+
+def test_repository_requirements_pin_one_exact_core_tag():
+    assert deploy.CORE_VERSION_RE.fullmatch(deploy.read_core_pin(str(ROOT / "requirements.yml")))
+
+
+CORE_ENTRY = "    type: git\n    version: 1.0.0\n"
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        ("---\ncollections:\n  - name: ansible.posix\n", "exactly once"),
+        (CORE_REQUIREMENTS + "  - name: https://github.com/VINIClUS/infra-ansible-core.git\n" + CORE_ENTRY,
+         "exactly once"),
+        (CORE_REQUIREMENTS.replace(deploy.CORE_REPO_URL, "https://github.com/someone/infra-ansible-core.git"),
+         "exactly once"),
+        (CORE_REQUIREMENTS.replace(CORE_ENTRY, CORE_ENTRY + "    source: https://evil.invalid/core.git\n"),
+         "exactly name"),
+        (CORE_REQUIREMENTS.replace("type: git", "type: galaxy"), "exactly name"),
+        (CORE_REQUIREMENTS.replace("version: 1.0.0", "version: v1.0.0"), "X.Y.Z"),
+        (CORE_REQUIREMENTS.replace("version: 1.0.0", "version: main"), "X.Y.Z"),
+        (CORE_REQUIREMENTS.replace("version: 1.0.0", "version: " + CORE_COMMIT), "X.Y.Z"),
+        (CORE_REQUIREMENTS.replace("version: 1.0.0", "version: 1.0"), "X.Y.Z"),
+        ("---\nroles: []\n", "no collections list"),
+    ],
+)
+def test_core_pin_rejects_ambiguous_or_movable_references(tmp_path, text, message):
+    with pytest.raises(ValueError, match=message):
+        deploy.read_core_pin(write_requirements(tmp_path, text))
+
+
+def ls_remote_run(stdout, calls):
+    def fake_run(command, **kwargs):
+        calls.append((command, kwargs))
+        return subprocess.CompletedProcess(command, 0, stdout=stdout, stderr="")
+
+    return fake_run
+
+
+@pytest.mark.parametrize(
+    "listing",
+    [
+        f"{CORE_COMMIT}\trefs/tags/1.0.0\n",
+        f"{'a' * 40}\trefs/tags/1.0.0\n{CORE_COMMIT}\trefs/tags/1.0.0^{{}}\n",
+    ],
+)
+def test_core_tag_resolves_to_the_tagged_commit(listing):
+    calls = []
+
+    assert deploy.resolve_core_tag("1.0.0", ls_remote_run(listing, calls), {"PATH": "/tmp/x"}) == CORE_COMMIT
+    command, kwargs = calls[0]
+    assert command == [
+        "git", "ls-remote", "--tags", deploy.CORE_REPO_URL, "refs/tags/1.0.0", "refs/tags/1.0.0^{}",
+    ]
+    assert kwargs["env"]["PATH"] == "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin"
+
+
+@pytest.mark.parametrize(
+    "listing",
+    [
+        "",
+        f"{CORE_COMMIT}\trefs/tags/1.0.0\n{CORE_COMMIT}\trefs/tags/1.0.0\n",
+        f"{CORE_COMMIT}\trefs/tags/1.0.0\n{CORE_COMMIT}\trefs/heads/1.0.0\n",
+        "not-a-sha\trefs/tags/1.0.0\n",
+    ],
+)
+def test_core_tag_must_name_exactly_one_commit(listing):
+    with pytest.raises(ValueError, match="core tag 1.0.0"):
+        deploy.resolve_core_tag("1.0.0", ls_remote_run(listing, []), {})
+
+
+def test_core_tag_is_recorded_privately_on_first_sight(tmp_path):
+    record = tmp_path / "state" / "core-tags.json"
+
+    deploy.pin_core_tag("1.0.0", CORE_COMMIT, str(record))
+    deploy.pin_core_tag("1.0.0", CORE_COMMIT, str(record))
+    deploy.pin_core_tag("1.0.1", "d" * 40, str(record))
+
+    assert yaml.safe_load(record.read_text()) == {"1.0.0": CORE_COMMIT, "1.0.1": "d" * 40}
+    assert stat.S_IMODE(record.stat().st_mode) == 0o600
+
+
+def test_moved_core_tag_is_refused_and_the_record_kept(tmp_path):
+    record = tmp_path / "core-tags.json"
+    deploy.pin_core_tag("1.0.0", CORE_COMMIT, str(record))
+    before = record.read_text()
+
+    with pytest.raises(ValueError, match="moved"):
+        deploy.pin_core_tag("1.0.0", "d" * 40, str(record))
+    assert record.read_text() == before
+
+
+def galaxy_run(tmp_path, calls, info):
+    def fake_run(command, **kwargs):
+        calls.append((command, kwargs))
+        manifest = tmp_path / "ansible_collections/viniclus/infra_core/MANIFEST.json"
+        manifest.parent.mkdir(parents=True, exist_ok=True)
+        manifest.write_text(json.dumps({"collection_info": info}), encoding="utf-8")
+        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+    return fake_run
+
+
+def test_core_is_installed_from_the_resolved_commit_without_dependencies(tmp_path):
+    calls = []
+    info = {"namespace": "viniclus", "name": "infra_core", "version": "1.0.0"}
+
+    deploy.install_core_collection(
+        "1.0.0", CORE_COMMIT, galaxy_run(tmp_path, calls, info), {}, collections_path=str(tmp_path)
+    )
+
+    command, kwargs = calls[0]
+    assert command == [
+        "ansible-galaxy", "collection", "install", "--no-deps", "--force",
+        "--collections-path", str(tmp_path), f"git+{deploy.CORE_REPO_URL},{CORE_COMMIT}",
+    ]
+    assert kwargs["cwd"] == deploy.PUBLIC_REPO_ROOT
+    assert set(kwargs["env"]) == {"HOME", "LANG", "PATH"}
+
+
+@pytest.mark.parametrize(
+    "info",
+    [
+        {"namespace": "viniclus", "name": "infra_core", "version": "1.0.1"},
+        {"namespace": "other", "name": "infra_core", "version": "1.0.0"},
+        {"namespace": "viniclus", "name": "other", "version": "1.0.0"},
+    ],
+)
+def test_installed_core_must_declare_the_pinned_version(tmp_path, info):
+    with pytest.raises(ValueError, match="does not match the pinned 1.0.0"):
+        deploy.install_core_collection(
+            "1.0.0", CORE_COMMIT, galaxy_run(tmp_path, [], info), {}, collections_path=str(tmp_path)
+        )
+
+
+def test_core_install_lives_in_the_ignored_checkout_directory():
+    assert deploy.CORE_COLLECTIONS_PATH == deploy.PUBLIC_REPO_ROOT + "/.ansible/collections"
+    assert deploy.REQUIREMENTS_PATH == deploy.PUBLIC_REPO_ROOT + "/requirements.yml"
+    assert ".ansible/" in read(".gitignore").splitlines()
+
+
+def test_deploy_script_fixes_no_per_release_core_data():
+    script = read("tools/deploy/infra_ansible_deploy.py")
+
+    assert not re.search(r'["\']\d+\.\d+\.\d+["\']', script)
+    for role in ("common_base", "proxmox_sdn", "network_router"):
+        assert role not in script
+
+
+def deploy_flow(monkeypatch, events, core_error=None):
+    @contextmanager
+    def unlocked(*_args, **_kwargs):
+        yield
+
+    def core(*_args, **_kwargs):
+        events.append("core")
+        if core_error:
+            raise core_error
+
+    monkeypatch.setattr(deploy, "deployment_lock", unlocked)
+    monkeypatch.setattr(deploy, "fetch_public_main_sha", lambda *_a, **_k: SHA)
+    monkeypatch.setattr(deploy, "prepare_public_checkout", lambda *_a, **_k: (SHA, False))
+    monkeypatch.setattr(
+        deploy, "prepare_private_inventory", lambda *_a, **_k: events.append("inventory") or INVENTORY_SHA
+    )
+    monkeypatch.setattr(deploy, "prepare_core_collection", core)
+    monkeypatch.setattr(deploy, "record_inventory_state", lambda *_a, **_k: events.append("record"))
+    monkeypatch.setattr(deploy, "execute_fixed_sequence", lambda *_a, **_k: events.append("playbooks"))
+
+
+def test_core_is_installed_after_inventory_validation_and_before_any_playbook(monkeypatch):
+    events = []
+    deploy_flow(monkeypatch, events)
+
+    deploy.deploy_requested_sha(SHA, base_env={})
+
+    assert events == ["inventory", "core", "record", "playbooks"]
+
+
+def test_core_failure_stops_before_state_and_playbooks(monkeypatch):
+    events = []
+    deploy_flow(monkeypatch, events, core_error=ValueError("core tag 1.0.0 moved"))
+
+    with pytest.raises(ValueError, match="moved"):
+        deploy.deploy_requested_sha(SHA, base_env={})
+
+    assert events == ["inventory", "core"]

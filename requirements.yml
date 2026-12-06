@@ -6,3 +6,8 @@ collections:
   - name: community.postgresql
   - name: community.docker
   - name: amazon.aws
+  # Shared core roles (viniclus.infra_core). Bump only to a published X.Y.Z tag;
+  # the controller deploy installs exactly this tag and refuses a moved one.
+  - name: https://github.com/VINIClUS/infra-ansible-core.git
+    type: git
+    version: 1.0.0
