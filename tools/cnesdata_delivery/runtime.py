@@ -11,18 +11,27 @@ import tempfile
 import time
 from pathlib import Path
 
-from tools.cnesdata_delivery import contract as c
+from tools.cnesdata_delivery import contract as c, drift_catalog, drift_handoff
 from tools.cnesdata_delivery.aws_boundary import AWS, S3LeaseStore
 from tools.cnesdata_delivery.coordination_lease import Lease, Watchdog, mapped_deadline
 from tools.cnesdata_delivery.provenance import GitHub, historical_plan_governance, preflight, validate_proof
 
 UPLOAD_SHA = "043fb46d1a93c77aae656e7c1c64a875d1fc6a0a"
+VERIFY_RETRY_DELAYS = (0.5, 1.0, 1.5, 2.0, 3.0, 4.0)
+REFUSAL_CODES = frozenset({
+    "GitHub HTTP failure", "GitHub time uncertainty", "GitHub response limit", "github=rate_limited",
+    "current artifact metadata", "published artifact exact bytes", "R1 finalization deadline",
+    "R1 publication deadline; recovery_required", "finalization ownership", "watchdog cancelled/expiry",
+    "hard SDK/DNS deadline; recovery_required", "private final publication readback",
+    "private publication readback", "released publication IO capacity", "released publication ownership changed",
+    "released publication deadline", "lifecycle cancelled", "phase checkpoint superseded",
+})
 
 
 def configuration(role):
     data = os.environ.get("CNESDATA_DELIVERY_GOVERNANCE", "").encode()
     c.require(bool(data), "reviewed protected governance absent; Production closed")
-    value = c.loads(data, canonical=True, limit=65536)
+    value = c.governance(data, 65536)
     c.require(value.get("authority") == "infra-ansible#28/6715994616+6716076093+6716241666+6716490764+6716699477+6718141241+6718506538" and
               value.get("activation_enabled") is True, "governance authority/activation")
     c.require(value.get("region") == "us-east-2" and set(value["roles"]) == {"plan", "deploy"}
@@ -32,11 +41,7 @@ def configuration(role):
               and backend["key"] == "cnesdata/prod/opentofu.tfstate" and backend["workspace"] == "default",
               "one exact governed product backend, not delivery state")
     value["role"] = role
-    matrix = value.get("drift_matrix")
-    c.require(type(matrix) is dict, "concrete governed drift matrix absent; Production blocked")
-    c.closed(matrix, "matrix_version source_sha purpose before after")
-    c.require(matrix["source_sha"] == os.environ["EXPECTED_SOURCE_SHA"] and matrix["purpose"] == os.environ["PURPOSE"],
-              "source/purpose-specific drift matrix required")
+    drift_handoff.pin(value)
     return value
 
 
@@ -71,10 +76,14 @@ def admission(role):
     cost_report = next(item for item in proof["reports"] if item["check_id"] == "cost-ledger-purpose-scope")
     c.require(c.loads(files[cost_report["name"]], canonical=True) == baseline["cost_evidence"], "authenticated measured cost report")
     c.validate_cost(governance["cost"], purpose=os.environ["PURPOSE"], stage=baseline["cost_context"],
-                    evidence=baseline["cost_evidence"], manifest=baseline["cost_manifest"], now=time.time())
+                    evidence=baseline["cost_evidence"], manifest=baseline["cost_manifest"], now=time.time(),
+                    source_manifest_sha256=baseline["source_manifest_sha256"])
     # Source metadata is live; baseline bodies are authenticated content, not assertions.
-    for baseline in descriptor["baseline_artifacts"]:
-        api.artifact(baseline["reference"], time.time())
+    drift_files = {}
+    for entry in descriptor["baseline_artifacts"]:
+        drift_files[entry["purpose"]] = api.artifact(entry["reference"], time.time())
+    governance = drift_handoff.load(drift_files["drift"], governance, proof, files,
+                                    source=descriptor["source_sha"], purpose=os.environ["PURPOSE"])
     if role == "deploy":
         payload = descriptor["payload_artifact"]
         c.require(payload is not None and payload["source_sha"] == descriptor["source_sha"], "planned payload source")
@@ -94,7 +103,7 @@ def admission(role):
                     "run_id": payload["run_id"], "run_attempt": payload["run_attempt"]}, "transport exact producing run/attempt")
         for field in ("plan_binding_sha256", "envelope_sha256", "package_aggregate_sha256"):
             c.digest(index[field])
-        c.public_safe(index)
+        c.public_safe(index, governance)
         c.require(index["cost"] == governance["cost"], "complete index/A3 cost projection")
         historical = validate_proof(index["admission_proof"], transport,
                                     historical_plan_governance(governance, os.environ["PURPOSE"]),
@@ -138,22 +147,28 @@ def _environment():
     return result
 
 
-def _readbacks(aws, governance, watchdog, raw_state=None, resolver=None):
+def _coverage(plan, reports, matrix, source, purpose, stage, state=None, *, specs):
+    c.drift_coverage(plan, reports, matrix, source, purpose, stage, state, specs=specs,
+                     envelope=drift_catalog.ENVELOPES.get(purpose))
+
+
+def _stage_calls(governance, plan, stage, state=None):
+    calls = drift_catalog.readback_calls(plan, governance["readbacks"][stage], stage, state)
+    drift_catalog.bind_rows(calls, governance["drift_matrix"][stage])
+    return calls
+
+
+def _readbacks(aws, calls, watchdog, iam=None):
+    raw_state, resolver = iam if iam is not None else (None, None)
     resources = None
     resolved_policies = set()
     if raw_state is not None:
         from tools.cnesdata_delivery.iam_boundary import bind_state
         resources = bind_state(resolver, c.loads(raw_state, state=True))
-    allowed = {"iam": {"get_role", "get_role_policy", "get_policy", "get_policy_version"},
-               "ecs": {"describe_task_definition", "describe_clusters"}, "scheduler": {"get_schedule"},
-               "s3": {"get_bucket_policy", "get_bucket_versioning", "get_object_lock_configuration"},
-               "dynamodb": {"describe_table"}, "acm": {"describe_certificate"}}
     reports = []
-    c.require(bool(governance["readbacks"]), "live readback specification missing")
-    for spec in governance["readbacks"]:
+    for spec in calls:
         watchdog.check()
-        c.closed(spec, "service operation parameters expected_sha256")
-        c.require(spec["operation"] in allowed.get(spec["service"], set()), "read-only API boundary")
+        drift_catalog.require_read_only(spec["service"], spec["operation"])
         value = aws.call(spec["service"], spec["operation"], **spec["parameters"])
         value.pop("ResponseMetadata", None)
         # SDK dates are normalized explicitly; no stringify of arbitrary objects.
@@ -170,17 +185,30 @@ def _readbacks(aws, governance, watchdog, raw_state=None, resolver=None):
         if raw_state is not None and spec["service"] == "iam" and spec["operation"] == "get_role_policy":
             from tools.cnesdata_delivery.iam_boundary import verify_api
             address = verify_api(resolver, resources, spec["parameters"], value)
-            if address is None:
-                c.require(c.sha(encoded) == spec["expected_sha256"], "live drift/readback mismatch")
-            else:
+            if address is not None:
                 c.require(address not in resolved_policies, "iam=duplicate_policy_api")
                 resolved_policies.add(address)
-        else:
-            c.require(c.sha(encoded) == spec["expected_sha256"], "live drift/readback mismatch")
         reports.append({"service": spec["service"], "operation": spec["operation"], "sha256": c.sha(encoded), "observed": dates(value)})
     if resolver is not None and raw_state is not None:
         c.require(resolved_policies == set(resolver.traces), "iam=complete_policy_api_inventory")
     return reports
+
+
+class _Unguarded:
+    check = staticmethod(lambda: None)
+
+
+def _admit_before(aws, governance, files, binding):
+    source, purpose, resolver = binding
+    plan = c.loads(files["plan.json"], state=True)
+    drift_catalog.admit_stages(plan, governance["readbacks"], governance["drift_matrix"],
+                               set(resolver.traces) if resolver is not None else set())
+    state_bytes, _ = aws.get_state(absent=True)
+    c.scheduler_preflight(plan, c.loads(state_bytes, state=True) if state_bytes is not None else None)
+    calls = _stage_calls(governance, plan, "before")
+    reports = _readbacks(aws, calls, _Unguarded)
+    _coverage(plan, reports, governance["drift_matrix"], source, purpose, "before", specs=calls)
+    return calls
 
 
 def _publisher_ready():
@@ -244,13 +272,34 @@ def _upload(directory, name, watchdog, temp):
     return {"id": int(values["artifact-id"]), "digest": "sha256:" + values["artifact-digest"].removeprefix("sha256:")}
 
 
-def _verify_current_artifact(api, identity, expected_files, run_id):
-    from tools.cnesdata_delivery.provenance import unzip
+def _fetch_artifact(api, identity, run_id):
+    from tools.cnesdata_delivery.provenance import GitHubHTTPFailure
     prefix = f"repos/{c.REPOSITORY}/actions/artifacts/{identity['id']}"
-    metadata = api.read(prefix)
-    c.require(metadata["digest"] == identity["digest"] and metadata["workflow_run"]["id"] == run_id
-              and not metadata["expired"], "current artifact metadata")
-    raw = api.read(prefix + "/zip", raw=True)
+    try:
+        metadata = api.read(prefix)
+        run = metadata.get("workflow_run")
+        if metadata.get("digest") != identity["digest"] or type(run) is not dict or run.get("id") != run_id:
+            return None, None
+        c.require(not metadata["expired"], "current artifact metadata")
+        return api.read(prefix + "/zip", raw=True), None
+    except GitHubHTTPFailure as failure:
+        return None, failure
+
+
+def _verify_current_artifact(api, identity, expected_files, run_id, *, guard=None):
+    """Retries only while GitHub does not yet expose the upload; rate limits and byte mismatches are final."""
+    from tools.cnesdata_delivery.provenance import unzip
+    for delay in (*VERIFY_RETRY_DELAYS, None):
+        raw, failure = _fetch_artifact(api, identity, run_id)
+        if raw is not None:
+            break
+        if delay is None:
+            if failure is not None:
+                raise failure
+            c.require(False, "current artifact metadata")
+        time.sleep(delay)
+        if guard is not None:
+            guard()
     c.require("sha256:" + c.sha(raw) == identity["digest"] and unzip(raw) == expected_files, "published artifact exact bytes")
 
 
@@ -307,7 +356,7 @@ def _published_receipt(api, governance, run_id, attempt):
     run = api.read(f"repos/{c.REPOSITORY}/actions/runs/{run_id}/attempts/{attempt}")
     c.require(run["status"] == "completed" and run["conclusion"] == "success" and run["run_attempt"] == attempt
               and run["repository"]["full_name"] == c.REPOSITORY and run["event"] == "workflow_dispatch"
-              and run["head_branch"] == "develop", "previous run not terminal success")
+              and run["head_branch"] == "main", "previous run not terminal success")
     path = run["path"].split("@")[0]
     c.require(path in {".github/workflows/infra-plan.yml", ".github/workflows/infra-apply.yml"}, "previous caller")
     role = "plan" if path.endswith("infra-plan.yml") else "deploy"
@@ -341,7 +390,7 @@ def _published_receipt(api, governance, run_id, attempt):
                                               "run_id": run_id, "run_attempt": attempt, "status": status},
               "previous index identity and locator")
     c.require(c.instant(receipt["verified_at"]) < c.instant(index["expires_at"]) - 120, "previous R1 publication validity")
-    c.public_safe(index)
+    c.public_safe(index, governance)
     return run, status, receipt, index
 
 
@@ -359,7 +408,7 @@ def _session_reads(governance, descriptor, api, index, role, purpose, authority=
         scopes += phase_input_reads(governance, descriptor, authority)
     candidates = []
     for caller in ("infra-plan.yml", "infra-apply.yml"):
-        response = api.read(f"repos/{c.REPOSITORY}/actions/workflows/{caller}/runs?branch=develop&event=workflow_dispatch&status=success&per_page=1")
+        response = api.read(f"repos/{c.REPOSITORY}/actions/workflows/{caller}/runs?branch=main&event=workflow_dispatch&status=success&per_page=1")
         c.require(type(response["workflow_runs"]) is list and len(response["workflow_runs"]) <= 1, "bounded previous receipt lookup")
         for run in response["workflow_runs"]:
             c.integer(run["id"])
@@ -377,6 +426,10 @@ def previous_success(aws, api, governance, previous, *, details=False):
     """Released is not sufficient: authenticate the prior successful publication."""
     try:
         c.require(previous["status"] == "released" and previous["repository"] == c.REPOSITORY, "terminal lease")
+        if previous.get("lifecycle_version") == 1:
+            from tools.cnesdata_delivery.application_gate import previous_terminal
+            result = previous_terminal(aws, api, governance, previous)
+            return result if details else True
         run_id, attempt = previous["run_id"], previous["run_attempt"]
         run, status, receipt, index = _published_receipt(api, governance, run_id, attempt)
         c.require(receipt["checkpoint_sha256"] == previous["checkpoint_sha256"], "previous coordinator receipt binding")
@@ -413,6 +466,10 @@ def _reuse_completed(aws, api, governance, lease, plan_envelope, files, baseline
     previous, etag = lease.store.get()
     if previous is None or previous.get("status") != "released":
         return False
+    if previous.get("lifecycle_version") == 1:
+        # A terminal is not a saved legacy plan. Normal acquisition still
+        # authenticates its original publication before any new owner CAS.
+        return False
     result = previous_success(aws, api, governance, previous, details=True)
     if not result or result["envelope"]["status"] != "applied":
         return False
@@ -436,8 +493,10 @@ def _reuse_completed(aws, api, governance, lease, plan_envelope, files, baseline
     state = c.loads(state_raw, state=True)
     saved = c.loads(files["plan.json"], state=True)
     c.applied_state(saved, state)
-    reports = _readbacks(aws, governance, ReadOnly(), state_raw if baseline.get("iam_resolver") is not None else None, baseline.get("iam_resolver"))
-    c.drift_coverage(saved, reports, governance["drift_matrix"], source, purpose, "after", state)
+    resolver = baseline.get("iam_resolver")
+    calls = _stage_calls(governance, saved, "after", state)
+    reports = _readbacks(aws, calls, ReadOnly(), (state_raw, resolver) if resolver is not None else None)
+    _coverage(saved, reports, governance["drift_matrix"], source, purpose, "after", state, specs=calls)
     if purpose == "phase-a":
         aws.verify_ecr(c.loads(files["promotion.json"], canonical=True), guard=guard)
         observed = _outputs(state_raw, envelope["plan"], f"{governance['account_id']}.dkr.ecr.us-east-2.amazonaws.com/{governance['ecr_repository']}")
@@ -569,6 +628,7 @@ def execute(role):
             (temp / "inputs.tfvars.json").write_bytes(c.canonical(inputs))
         if role == "deploy" and _reuse_completed(aws, api, governance, lease, envelope, files, baseline, source, purpose):
             return
+        before_calls = _admit_before(aws, governance, files, (source, purpose, baseline.get("iam_resolver"))) if role == "deploy" else None
         session_owner.verify_managed(aws, session_authority, session_expires)
         lease.acquire()
         expiry = min(expiry, c.instant(proof["expires_at"]), *api.expiries.values())
@@ -591,10 +651,10 @@ def execute(role):
                 from tools.cnesdata_delivery.outputs import initial_admission
                 initial_admission(c.loads(files["plan.json"], state=True), c.loads(files["inputs.tfvars.json"]), state_bytes,
                                   governance["bootstrap_checkpoint"], source, aws, governance["account_id"], time.time())
-        before_reports = _readbacks(aws, governance, watchdog)
         if role == "deploy":
-            c.drift_coverage(c.loads(files["plan.json"], state=True), before_reports, governance["drift_matrix"],
-                             source, purpose, "before")
+            before_reports = _readbacks(aws, before_calls, watchdog)
+            _coverage(c.loads(files["plan.json"], state=True), before_reports, governance["drift_matrix"],
+                             source, purpose, "before", specs=before_calls)
         if purpose == "phase-a":
             promotion = c.loads(files["promotion.json"], canonical=True)
             candidate_raw = files["candidate.json"]
@@ -662,8 +722,10 @@ def execute(role):
             files |= {name: (temp / name).read_bytes() for name in ("plan.bin", "plan.json", "inputs.tfvars.json")}
             files["redacted-plan.json"] = c.redacted_plan(files["plan.json"], source, purpose)
             c.validate_delta(c.loads(files["plan.json"], state=True), purpose)
-            c.drift_coverage(c.loads(files["plan.json"], state=True), before_reports, governance["drift_matrix"],
-                             source, purpose, "before")
+            before_calls = _stage_calls(governance, c.loads(files["plan.json"], state=True), "before")
+            before_reports = _readbacks(aws, before_calls, watchdog)
+            _coverage(c.loads(files["plan.json"], state=True), before_reports, governance["drift_matrix"],
+                             source, purpose, "before", specs=before_calls)
             if purpose == "bootstrap":
                 from tools.cnesdata_delivery.outputs import initial_admission
                 initial_admission(c.loads(files["plan.json"], state=True), c.loads(files["inputs.tfvars.json"]), state_bytes,
@@ -710,10 +772,13 @@ def execute(role):
         if role == "deploy":
             c.require(after_bytes is not None, "applied state absent; recovery_required")
             c.applied_state(c.loads(files["plan.json"], state=True), c.loads(after_bytes, state=True))
-        reports = _readbacks(aws, governance, watchdog, after_bytes if role == "deploy" and iam_resolver is not None else None, iam_resolver)
-        c.drift_coverage(c.loads(files["plan.json"], state=True), reports, governance["drift_matrix"],
+        after_state = c.loads(after_bytes, state=True) if role == "deploy" else None
+        calls = _stage_calls(governance, c.loads(files["plan.json"], state=True), "after", after_state) \
+            if role == "deploy" else before_calls
+        reports = _readbacks(aws, calls, watchdog, (after_bytes, iam_resolver) if role == "deploy" and iam_resolver is not None else None)
+        _coverage(c.loads(files["plan.json"], state=True), reports, governance["drift_matrix"],
                          source, purpose, "after" if role == "deploy" else "before",
-                         c.loads(after_bytes, state=True) if role == "deploy" else None)
+                         after_state, specs=calls)
         applied_outputs = None
         drift_raw = None
         if role == "deploy":
@@ -787,11 +852,11 @@ def execute(role):
         public.mkdir()
         public_files = {"index.json": c.canonical(index), "redacted-plan.json": files["redacted-plan.json"],
                         **{r["name"]: proof_files[r["name"]] for r in proof["reports"]}}
-        c.public_safe(index)
+        c.public_safe(index, governance)
         for name, data in public_files.items():
             (public / name).write_bytes(data)
         artifact = _upload(public, f"cnesdata-{status}-{run_id}-{attempt}", watchdog, temp)
-        _verify_current_artifact(api, artifact, public_files, run_id)
+        _verify_current_artifact(api, artifact, public_files, run_id, guard=watchdog.check)
         receipt = {"receipt_version": 1, "repository": c.REPOSITORY, "run_id": run_id, "run_attempt": attempt,
                    "envelope_sha256": c.sha(raw), "index_artifact_id": artifact["id"], "index_artifact_digest": artifact["digest"],
                    "lease_evidence_sha256": evidence_hash, "checkpoint_sha256": checkpoint_hash,
@@ -801,7 +866,7 @@ def execute(role):
         receipt_bytes = c.canonical(receipt)
         (receipt_dir / "receipt.json").write_bytes(receipt_bytes)
         final = _upload(receipt_dir, f"cnesdata-{status}-receipt-{run_id}-{attempt}", watchdog, temp)
-        _verify_current_artifact(api, final, {"receipt.json": receipt_bytes}, run_id)
+        _verify_current_artifact(api, final, {"receipt.json": receipt_bytes}, run_id, guard=watchdog.check)
         watchdog.check()
         c.require(time.monotonic() < watchdog.finalization_deadline, "R1 publication deadline; recovery_required")
         with open(os.environ["GITHUB_OUTPUT"], "a") as output:
@@ -862,6 +927,10 @@ def main(role):
     parser.add_argument("operation", choices=("preflight", "credentials", "execute"))
     args = parser.parse_args()
     try:
+        from tools.cnesdata_delivery.lifecycle_contract import PURPOSES
+        if os.environ.get("PURPOSE") in PURPOSES:
+            from tools.cnesdata_delivery.lifecycle_runtime import main as lifecycle_main
+            return lifecycle_main(role, args.operation)
         if args.operation == "preflight":
             admission(role)
         elif args.operation == "credentials":
@@ -869,8 +938,15 @@ def main(role):
         else:
             execute(role)
     except Exception as error:
-        # SDK diagnostics / Terraform values / URLs are private; log only a safe type.
-        raise SystemExit("delivery gate closed: " + type(error).__name__ + "; recovery_required after any ambiguous operation") from None
+        raise SystemExit(_closed_line(error)) from None
+
+
+def _closed_line(error):
+    # SDK diagnostics / Terraform values / URLs are private; log a safe type and, only for a closed list of literals, its code.
+    code = str(error) if isinstance(error, ValueError) and str(error) in REFUSAL_CODES else None
+    name = "ValueError" if code else type(error).__name__
+    return ("delivery gate closed: " + name + (f" ({code})" if code else "")
+            + "; recovery_required after any ambiguous operation")
 
 
 def credentials(role):
@@ -902,9 +978,9 @@ def credentials(role):
     claims = c.loads(base64.urlsafe_b64decode(parts[1] + "=" * (-len(parts[1]) % 4)))
     workflow = f"VINIClUS/infra-ansible/.github/workflows/reusable-cnesdata-infra-{role}-gate.yml@{governance['gate_shas'][role]}"
     c.require(claims["iss"] == "https://token.actions.githubusercontent.com" and claims["aud"] == "sts.amazonaws.com"
-              and claims["sub"] == f"repo:{c.REPOSITORY}:environment:production:job_workflow_ref:{workflow}"
+              and claims["sub"] == f"repo:{c.REPOSITORY}:environment:production"
               and claims["job_workflow_ref"] == workflow and claims["repository"] == c.REPOSITORY
-              and claims["ref"] == "refs/heads/develop", "OIDC governed claims")
+              and claims["ref"] == "refs/heads/main", "OIDC governed claims")
     client = boto3.client("sts", region_name="us-east-2", config=Config(signature_version=UNSIGNED,
                           connect_timeout=5, read_timeout=10, retries={"total_max_attempts": 1}, ignore_configured_endpoint_urls=True))
     from tools.cnesdata_delivery.aws_boundary import bounded

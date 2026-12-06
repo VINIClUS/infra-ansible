@@ -4,6 +4,8 @@ locals {
   state_arn       = "arn:aws:s3:::${local.foundation_root.backend.bucket}"
   logging_arn     = "arn:aws:s3:::${local.foundation_root.logging.bucket}"
   access_prefix   = local.foundation_root.logging.prefix
+  # Budget de produção (personal-infra-live, import do checkpoint 2) que publica no SNS cifrado.
+  budget_notifications_budget = "cnesdata-monthly-cap"
 }
 
 resource "aws_s3_bucket" "state" {
@@ -133,6 +135,14 @@ resource "aws_s3_bucket_policy" "logging" {
 
 resource "aws_s3_bucket_lifecycle_configuration" "logging" {
   bucket = aws_s3_bucket.logging.id
+
+  # S3 can reject overlapping bucket-configuration PUTs with OperationAborted.
+  depends_on = [
+    aws_s3_bucket_policy.logging,
+    aws_s3_bucket_ownership_controls.logging,
+    aws_s3_bucket_public_access_block.logging,
+    aws_s3_bucket_server_side_encryption_configuration.logging,
+  ]
 
   rule {
     id     = "retain-30-days"

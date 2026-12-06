@@ -15,6 +15,10 @@ name: CnesData EXT2 signing and versioned evidence
       mode:
         required: true
         type: string
+    secrets:
+      CNESDATA_DELIVERY_GOVERNANCE:
+        description: Owner-approved private governance handoff, passed by name from the caller environment
+        required: true
     outputs:
       ext2_post_upload_receipt_v1:
         description: Authenticated locator only; private bytes remain in S3
@@ -50,7 +54,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 - <<'PYBOOT'
-          import base64, hashlib, json, os, re, urllib.request
+          import base64, hashlib, json, os, re, urllib.request, zlib
           from pathlib import Path
 
           repo = "VINIClUS/CnesData"
@@ -58,16 +62,20 @@ jobs:
           workflow = ".github/workflows/reusable-cnesdata-signing-gate.yml"
           assert os.environ["GITHUB_REPOSITORY"] == repo
           assert os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch"
-          assert os.environ["GITHUB_REF"] == "refs/heads/develop"
+          assert os.environ["GITHUB_REF"] == "refs/heads/main"
           source = os.environ["EXPECTED_SOURCE_SHA"]
           assert re.fullmatch("[0-9a-f]{40}", source) and source == os.environ["GITHUB_SHA"]
           run_id, attempt = os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"]
           assert re.fullmatch("[1-9][0-9]{0,19}", run_id) and re.fullmatch(
               "[1-9][0-9]{0,19}", attempt
           )
-          raw = os.environ["CNESDATA_DELIVERY_GOVERNANCE"].encode()
-          assert 0 < len(raw) <= 65536
-          gov = json.loads(raw)["ext2"]
+          governance_raw = os.environ["CNESDATA_DELIVERY_GOVERNANCE"].encode()
+          if governance_raw.startswith(b"gz64:"):
+              inflater = zlib.decompressobj(wbits=31)
+              governance_raw = inflater.decompress(base64.b64decode(governance_raw[5:], validate=True), 65537)
+              assert inflater.eof and not inflater.unused_data and not inflater.unconsumed_tail
+          assert governance_raw[:1] == b"{" and 0 < len(governance_raw) <= 65536
+          gov = json.loads(governance_raw)["ext2"]
           assert gov["activation_enabled"] is True
 
 
@@ -101,7 +109,7 @@ jobs:
               and run["head_repository"]["full_name"] == repo
           )
           assert run["head_sha"] == source and run["run_attempt"] == int(attempt)
-          assert run["event"] == "workflow_dispatch" and run["head_branch"] == "develop"
+          assert run["event"] == "workflow_dispatch" and run["head_branch"] == "main"
           assert run["path"].split("@")[0] == gov["provenance"]["caller_workflow_path"]
           refs = [
               item
@@ -185,7 +193,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 - <<'PYBOOT'
-          import base64, hashlib, json, os, re, urllib.request
+          import base64, hashlib, json, os, re, urllib.request, zlib
           from pathlib import Path
 
           repo = "VINIClUS/CnesData"
@@ -193,16 +201,20 @@ jobs:
           workflow = ".github/workflows/reusable-cnesdata-signing-gate.yml"
           assert os.environ["GITHUB_REPOSITORY"] == repo
           assert os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch"
-          assert os.environ["GITHUB_REF"] == "refs/heads/develop"
+          assert os.environ["GITHUB_REF"] == "refs/heads/main"
           source = os.environ["EXPECTED_SOURCE_SHA"]
           assert re.fullmatch("[0-9a-f]{40}", source) and source == os.environ["GITHUB_SHA"]
           run_id, attempt = os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"]
           assert re.fullmatch("[1-9][0-9]{0,19}", run_id) and re.fullmatch(
               "[1-9][0-9]{0,19}", attempt
           )
-          raw = os.environ["CNESDATA_DELIVERY_GOVERNANCE"].encode()
-          assert 0 < len(raw) <= 65536
-          gov = json.loads(raw)["ext2"]
+          governance_raw = os.environ["CNESDATA_DELIVERY_GOVERNANCE"].encode()
+          if governance_raw.startswith(b"gz64:"):
+              inflater = zlib.decompressobj(wbits=31)
+              governance_raw = inflater.decompress(base64.b64decode(governance_raw[5:], validate=True), 65537)
+              assert inflater.eof and not inflater.unused_data and not inflater.unconsumed_tail
+          assert governance_raw[:1] == b"{" and 0 < len(governance_raw) <= 65536
+          gov = json.loads(governance_raw)["ext2"]
           assert gov["activation_enabled"] is True
 
 
@@ -236,7 +248,7 @@ jobs:
               and run["head_repository"]["full_name"] == repo
           )
           assert run["head_sha"] == source and run["run_attempt"] == int(attempt)
-          assert run["event"] == "workflow_dispatch" and run["head_branch"] == "develop"
+          assert run["event"] == "workflow_dispatch" and run["head_branch"] == "main"
           assert run["path"].split("@")[0] == gov["provenance"]["caller_workflow_path"]
           refs = [
               item
@@ -341,7 +353,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 - <<'PYBOOT'
-          import base64, hashlib, json, os, re, urllib.request
+          import base64, hashlib, json, os, re, urllib.request, zlib
           from pathlib import Path
 
           repo = "VINIClUS/CnesData"
@@ -349,16 +361,20 @@ jobs:
           workflow = ".github/workflows/reusable-cnesdata-signing-gate.yml"
           assert os.environ["GITHUB_REPOSITORY"] == repo
           assert os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch"
-          assert os.environ["GITHUB_REF"] == "refs/heads/develop"
+          assert os.environ["GITHUB_REF"] == "refs/heads/main"
           source = os.environ["EXPECTED_SOURCE_SHA"]
           assert re.fullmatch("[0-9a-f]{40}", source) and source == os.environ["GITHUB_SHA"]
           run_id, attempt = os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"]
           assert re.fullmatch("[1-9][0-9]{0,19}", run_id) and re.fullmatch(
               "[1-9][0-9]{0,19}", attempt
           )
-          raw = os.environ["CNESDATA_DELIVERY_GOVERNANCE"].encode()
-          assert 0 < len(raw) <= 65536
-          gov = json.loads(raw)["ext2"]
+          governance_raw = os.environ["CNESDATA_DELIVERY_GOVERNANCE"].encode()
+          if governance_raw.startswith(b"gz64:"):
+              inflater = zlib.decompressobj(wbits=31)
+              governance_raw = inflater.decompress(base64.b64decode(governance_raw[5:], validate=True), 65537)
+              assert inflater.eof and not inflater.unused_data and not inflater.unconsumed_tail
+          assert governance_raw[:1] == b"{" and 0 < len(governance_raw) <= 65536
+          gov = json.loads(governance_raw)["ext2"]
           assert gov["activation_enabled"] is True
 
 
@@ -392,7 +408,7 @@ jobs:
               and run["head_repository"]["full_name"] == repo
           )
           assert run["head_sha"] == source and run["run_attempt"] == int(attempt)
-          assert run["event"] == "workflow_dispatch" and run["head_branch"] == "develop"
+          assert run["event"] == "workflow_dispatch" and run["head_branch"] == "main"
           assert run["path"].split("@")[0] == gov["provenance"]["caller_workflow_path"]
           refs = [
               item

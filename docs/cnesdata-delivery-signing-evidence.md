@@ -16,7 +16,8 @@ COMPLIANCE e retain_until absoluto vêm do owner, sem novo TTL ou retenção arb
 
 Antes da escrita e depois do readback, consulta versioning, lock e encryption; o
 default precisa devolver boolean false presente. Head/Get/Retention usam a VersionId
-retornada pelo Put, nunca latest. Head exige false presente, checksum/length/cifra
+retornada pelo Put, nunca latest. Head aceita BucketKeyEnabled ausente como desligado
+(o S3 real omite o campo) e recusa None, True ou tipo não bool; exige checksum/length/cifra
 exatos; Get confirma os bytes e retention confirma mode/date absolutos. ETag não é
 hash. Timeout/409/412 não repete escrita: recovery_required até referência original
 autenticada permitir somente releitura. SDK mutante deve ter total_max_attempts=1.
@@ -131,10 +132,55 @@ role, managed policy, OIDC provider ou recurso/configuração/policy do bucket e
 O handoff do owner fixa SHA do reusable, prazo absoluto de escrita e retain_until,
 administradores existentes da key, bucket/cipher CMK full ARN e listas finitas de
 objetos current/history. A role `cnesdata-delivery-ext2-gate` confia somente no provider
-GitHub compartilhado existente, aud sts e custom sub do reusable exato. A key própria
+GitHub compartilhado existente, aud sts, sub padrão do environment `production` e o
+claim job_workflow_ref do reusable exato. A key própria
 é SIGN_VERIFY/ECC_NIST_P256/AWS_KMS, Enabled, single-region, com alias
 `alias/cnesdata-delivery-ext2-signing`. Administração pertence aos principals do
-owner, não à sessão runtime. A trust permite a sessão histórica após o prazo de
+owner, não à sessão runtime.
+
+`admin_arns` aceita roles da conta ou exatamente o principal da conta
+(`arn:aws:iam::<conta>:root`). O principal da conta representa os administradores da
+conta, inclusive o root, e habilita delegação IAM somente das ações de
+`OwnerAdministration`: nunca `kms:Sign`/`kms:Verify`. Fora do statement temporário
+`OperatorSign` descrito abaixo, `kms:Sign` é exclusivo do gate.
+É o caminho do apply local do controlador com root (decisão do dono de 2026-11-13).
+
+`OperatorSign` (amendment de 2026-11-15 da #29) é um signatário de operador
+temporário, para assinar a activation da rota manual do CnesData#473 P1 enquanto o
+gate não tem governança:
+- `ext2.operator_signer_arns` tem default `[]`. Com lista vazia, a key policy sai
+  com os mesmos 3 statements, byte a byte iguais aos anteriores. Um
+  `operator_sign_until` que tenha sobrado não muda nada.
+- A lista aceita até 2 principals distintos: roles da conta ou exatamente o
+  principal da conta, nunca a role do gate. Com lista não vazia,
+  `operator_sign_until` é obrigatório, em RFC3339 UTC, e no máximo igual a
+  `enabled_until`. Uma role listada precisa existir antes do apply, porque a KMS
+  recusa key policy com principal inexistente. O principal da conta não tem essa
+  restrição.
+- O statement concede só `kms:Sign` aos principals da lista, com:
+  - o mesmo algoritmo e o mesmo message type do `GateSign`;
+  - `DateLessThan` = `operator_sign_until`;
+  - `ArnEquals aws:PrincipalArn` = a lista.
+- Por que o `ArnEquals`: numa key policy, o principal da conta delega à IAM, então
+  sem a condição qualquer role ou usuário da conta com `kms:Sign` na própria policy
+  também assinaria. Com a condição, só os principals listados assinam (o root, se
+  for o principal da conta).
+- Uso:
+  1. apply com o signatário;
+  2. a assinatura;
+  3. apply com `[]`, que remove o statement.
+  Cada apply passa por uma admissão default-deny própria. O `verify_ext2_inventory`
+  é histórico (fonte d6c2fe1) e não cobre a raiz atual.
+- O `key_policy_sha256` que a governança do gate pinar depois é o hash da policy de
+  3 statements, lido após o passo 3. Entre os passos 1 e 3, a policy tem 4
+  statements.
+`OwnerAdministration` inclui o que a AWS exige para criar e manter a key e o alias:
+`kms:PutKeyPolicy` para a lockout safety check do CreateKey ([CreateKey](https://docs.aws.amazon.com/kms/latest/APIReference/API_CreateKey.html)),
+`kms:CreateAlias`/`kms:UpdateAlias`/`kms:DeleteAlias` na policy da key alvo
+([alias-access](https://docs.aws.amazon.com/kms/latest/developerguide/alias-access.html)),
+e `kms:ListResourceTags`/`kms:GetKeyRotationStatus` para o refresh do provider. Sem
+essas ações, nenhum principal criaria o alias, e um operador não conseguiria planejar
+de novo a raiz depois do apply. A trust permite a sessão histórica após o prazo de
 escrita; Sign, Put e GenerateDataKey current expiram sem remover os reads autorizados.
 
 Identity grants e sessão intersectam objetos exatos. Put exige cifra, COMPLIANCE e

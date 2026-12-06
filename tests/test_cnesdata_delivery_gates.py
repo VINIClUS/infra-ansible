@@ -73,6 +73,36 @@ def test_destructive_replacement_and_secret_plan_rejected(contract, change):
         contract.validate_delta({"resource_changes": [change]}, "acm-certificate")
 
 
+def _phase_a_com_acm_sensivel():
+    from fixtures.cnesdata_iam_sources import symbolic_phase_a
+    plan = copy.deepcopy(symbolic_phase_a()[0])
+    address, marker = "aws_acm_certificate.static_web", {"private_key": True}
+    plan["resource_changes"].append({
+        "address": address, "mode": "managed", "type": "aws_acm_certificate", "name": "static_web",
+        "change": {"actions": ["no-op"], "before": {"private_key": None}, "after": {"private_key": None},
+                   "after_unknown": {}, "before_sensitive": dict(marker), "after_sensitive": dict(marker)}})
+    resource = {"address": address, "mode": "managed", "type": "aws_acm_certificate", "name": "static_web",
+                "values": {"private_key": None}, "sensitive_values": dict(marker)}
+    plan["planned_values"] = {"root_module": {"resources": [copy.deepcopy(resource)]}}
+    plan["prior_state"] = {"values": {"root_module": {"resources": [copy.deepcopy(resource)]}}}
+    return plan
+
+
+def test_marcadores_booleanos_de_sensibilidade_do_acm_no_op_nao_sao_segredo_na_phase_a(contract):
+    contract.validate_delta(_phase_a_com_acm_sensivel(), "phase-a")
+
+
+@pytest.mark.parametrize("key,value", [
+    ("private_key", "x"), ("password", "x"), ("private_key", {"pem": "x"}), ("access_token", ["x"]),
+    ("private_key", 1),
+])
+def test_material_secreto_nao_booleano_continua_recusado_na_phase_a(contract, key, value):
+    plan = _phase_a_com_acm_sensivel()
+    plan["resource_changes"][-1]["change"]["after"][key] = value
+    with pytest.raises(ValueError, match="secret material"):
+        contract.validate_delta(plan, "phase-a")
+
+
 def test_phase_a_a2_recomputed_from_real_candidate(contract):
     candidate = {"repository": "VINIClUS/CnesData", "release_id": "candidate-immutable",
                  "source_sha": "a" * 40}
@@ -88,10 +118,11 @@ def provenance():
 
 
 @pytest.mark.parametrize("field,bad", [("repository", "foreign/CnesData"), ("ref", "refs/heads/evil"),
+    ("ref", "refs/heads/develop"),
     ("event", "pull_request"), ("workflow_path", ".github/workflows/other.yml"),
     ("source_sha", "f" * 40), ("role", "deploy")])
 def test_source_denied_before_credential_callback(provenance, field, bad):
-    expected = {"repository": "VINIClUS/CnesData", "ref": "refs/heads/develop", "event": "workflow_dispatch",
+    expected = {"repository": "VINIClUS/CnesData", "ref": "refs/heads/main", "event": "workflow_dispatch",
                 "workflow_path": ".github/workflows/infra-plan.yml", "source_sha": "a" * 40, "role": "plan"}
     calls = []
     with pytest.raises(ValueError):
@@ -116,59 +147,101 @@ def test_actionlint_executes_pinned_workflows():
     version = subprocess.run([binary, "-version"], text=True, capture_output=True, check=True)
     assert version.stdout.splitlines()[0] == "1.7.7"
     subprocess.run([binary, *[str(ROOT / f".github/workflows/reusable-cnesdata-infra-{gate}-gate.yml")
-                             for gate in ("plan", "deploy")]], check=True)
+                             for gate in ("plan", "deploy", "audit")]], check=True)
 
 
-def test_all_four_protected_bootstraps_fetch_complete_runtime_import_closure():
+def _import_closure(entries):
+    """AST import closure plus runtime-requirements.txt and the product frames that mode_broker loads by exec (C2)."""
     import ast
-    import re
-    import yaml
     package = "tools.cnesdata_delivery"
     directory = ROOT / "tools/cnesdata_delivery"
-    required, pending = set(), {"plan_gate", "apply_gate"}
+    required, pending = set(), set(entries)
     while pending:
-        module = pending.pop()
-        name = module + ".py"
+        name = pending.pop() + ".py"
         if name in required:
             continue
         required.add(name)
         for node in ast.walk(ast.parse((directory / name).read_text())):
-            if isinstance(node, ast.ImportFrom):
-                if node.module == package:
-                    pending.update(alias.name for alias in node.names)
-                elif node.module and node.module.startswith(package + "."):
-                    pending.add(node.module.removeprefix(package + ".").split(".", 1)[0])
-    required.add("runtime-requirements.txt")
+            if not isinstance(node, ast.ImportFrom):
+                continue
+            if node.module == package:
+                pending.update(alias.name for alias in node.names)
+            elif node.module and node.module.startswith(package + "."):
+                pending.add(node.module.removeprefix(package + ".").split(".", 1)[0])
+    if "mode_broker.py" in required:
+        from tools.cnesdata_delivery import mode_broker
+        required |= {name for _, name, _ in mode_broker.PRODUCT_FRAMES}
+    return required | {"runtime-requirements.txt"}
+
+
+def _fetch_lists(workflow_name):
+    import ast
+    import re
+    raw = (ROOT / f".github/workflows/{workflow_name}").read_text()
+    return raw, [ast.literal_eval(value) for value in re.findall(r"files = (\[[\s\S]*?\])", raw)]
+
+
+def test_both_infra_bootstraps_fetch_complete_runtime_import_closure():
+    import yaml
+    required = _import_closure({"plan_gate", "apply_gate"})
     lists = []
     for gate in ("plan", "deploy"):
-        raw = (ROOT / f".github/workflows/reusable-cnesdata-infra-{gate}-gate.yml").read_text()
-        workflow = yaml.safe_load(raw)
-        assert set(workflow["on"]["workflow_call"]["inputs"]) == {
+        raw, found = _fetch_lists(f"reusable-cnesdata-infra-{gate}-gate.yml")
+        assert set(yaml.safe_load(raw)["on"]["workflow_call"]["inputs"]) == {
             "request_descriptor", "request_descriptor_sha256", "contract_repository", "contract_source_sha",
             "contract_path", "contract_sha256", "expected_source_sha", "purpose"}
-        values = re.findall(r"files = (\[[\s\S]*?\])", raw)
-        assert len(values) == 2
-        lists.extend(ast.literal_eval(value) for value in values)
-    assert len(lists) == 4
+        assert len(found) == 1
+        lists.extend(found)
+    assert len(lists) == 2
     for names in lists:
         assert len(names) == len(set(names))
         assert set(names) == required
 
 
+def test_audit_gate_e_um_reusable_de_job_unico_com_papel_e_entrada_proprios():
+    import yaml
+    raw, found = _fetch_lists("reusable-cnesdata-infra-audit-gate.yml")
+    workflow = yaml.safe_load(raw)
+    assert list(workflow["jobs"]) == ["execute"] and "needs" not in workflow["jobs"]["execute"]
+    assert workflow["jobs"]["execute"]["permissions"]["id-token"] == "write"
+    assert workflow["env"]["DELIVERY_ROLE"] == "audit"
+    assert set(workflow["on"]["workflow_call"]["inputs"]) == {
+        "request_descriptor", "request_descriptor_sha256", "contract_repository", "contract_source_sha",
+        "contract_path", "contract_sha256", "expected_source_sha", "purpose"}
+    assert len(found) == 1 and len(found[0]) == len(set(found[0]))
+    assert set(found[0]) == _import_closure({"audit_gate"})
+    assert "audit_gate.py" in found[0] and "audit_gate.py" not in _fetch_lists(
+        "reusable-cnesdata-infra-deploy-gate.yml")[1][0]
+    steps = [step.get("run", "") for step in workflow["jobs"]["execute"]["steps"]]
+    assert [run for run in steps if run.startswith("python3 -m tools.cnesdata_delivery.")] == [
+        "python3 -m tools.cnesdata_delivery.audit_gate preflight",
+        "python3 -m tools.cnesdata_delivery.stage_wait",
+        "python3 -m tools.cnesdata_delivery.audit_gate credentials",
+        "python3 -m tools.cnesdata_delivery.stage_wait payloads",
+        "python3 -m tools.cnesdata_delivery.audit_gate execute"]
+
+
+def test_application_gate_bootstrap_fetches_complete_runtime_import_closure():
+    _, found = _fetch_lists("reusable-cnesdata-application-gate.yml")
+    assert len(found) == 1
+    assert len(found[0]) == len(set(found[0]))
+    assert set(found[0]) == _import_closure({"application_gate"}) | {"phase-c-child-requirements.txt"}
+
+
 def test_purpose_cost_pre_requires_real_guardrail_context(contract):
-    from fixtures.cnesdata_cost import fixture
+    from fixtures.cnesdata_cost import SOURCE_MANIFEST_SHA256, fixture
     cost, stage, evidence, manifest = fixture(False)
-    contract.validate_cost(cost, purpose="bootstrap", stage=stage, evidence=evidence, manifest=manifest, now=1794053700)
+    contract.validate_cost(cost, purpose="bootstrap", stage=stage, evidence=evidence, manifest=manifest, now=1794053700, source_manifest_sha256=SOURCE_MANIFEST_SHA256)
     for context in [None, stage | {"stage": "active"}]:
         with pytest.raises(ValueError):
-            contract.validate_cost(cost, purpose="bootstrap", stage=context, evidence=evidence, manifest=manifest, now=1794053700)
+            contract.validate_cost(cost, purpose="bootstrap", stage=context, evidence=evidence, manifest=manifest, now=1794053700, source_manifest_sha256=SOURCE_MANIFEST_SHA256)
     with pytest.raises(ValueError):
-        contract.validate_cost(cost, purpose="phase-a", stage=stage, evidence=evidence, manifest=manifest, now=1794053700)
+        contract.validate_cost(cost, purpose="phase-a", stage=stage, evidence=evidence, manifest=manifest, now=1794053700, source_manifest_sha256=SOURCE_MANIFEST_SHA256)
 
 
 @pytest.mark.parametrize("mutation", ["unbound", "credits", "guardrail", "stale", "wrong-binding", "aggregate", "paid"])
 def test_cost_purpose_scope_rejects_lie_or_missing_measurement(contract, mutation):
-    from fixtures.cnesdata_cost import fixture
+    from fixtures.cnesdata_cost import SOURCE_MANIFEST_SHA256, fixture
     cost, stage, evidence, manifest = fixture(mutation in {"wrong-binding", "stale"})
     purpose = "phase-a" if cost["scope"] == "active" else "bootstrap"
     if mutation == "unbound":
@@ -186,7 +259,7 @@ def test_cost_purpose_scope_rejects_lie_or_missing_measurement(contract, mutatio
     else:
         cost["paid_actions_limit_usd"] = "1.00"
     with pytest.raises(ValueError):
-        contract.validate_cost(cost, purpose=purpose, stage=stage, evidence=evidence, manifest=manifest, now=1794053700)
+        contract.validate_cost(cost, purpose=purpose, stage=stage, evidence=evidence, manifest=manifest, now=1794053700, source_manifest_sha256=SOURCE_MANIFEST_SHA256)
 
 
 def graph_case(contract):
@@ -497,7 +570,7 @@ def test_artifact_sdk_multiline_outputs_are_read_without_exposing_credentials(mo
     assert result == {"id": 123, "digest": "sha256:" + "a" * 64}
 
 
-@pytest.mark.parametrize("role", ["plan", "deploy"])
+@pytest.mark.parametrize("role", ["plan", "deploy", "audit"])
 def test_real_workflow_bridges_node_handler_runtime_before_credentials(role):
     import yaml
     workflow = yaml.safe_load((ROOT / ".github/workflows" / f"reusable-cnesdata-infra-{role}-gate.yml").read_text())
@@ -560,6 +633,49 @@ def test_applied_state_uses_lossless_count_and_foreach_indices(contract):
     plan = contract.loads(b'{"resource_changes":[{"mode":"managed","address":"aws_example.test[0]","change":{"after":{"name":"count"},"after_unknown":{}}},{"mode":"managed","address":"aws_example.other[\\"key\\"]","change":{"after":{"name":"foreach"},"after_unknown":{}}}]}', state=True)
     state = contract.loads(b'{"resources":[{"mode":"managed","type":"aws_example","name":"test","instances":[{"index_key":0,"attributes":{"name":"count"}}]},{"mode":"managed","type":"aws_example","name":"other","instances":[{"index_key":"key","attributes":{"name":"foreach"}}]}]}', state=True)
     contract.applied_state(plan, state)
+
+
+ECS_PLANNED_DEFINITIONS = '[{"name":"unit","image":"registry.example/unit:1","essential":true,"cpu":256}]'
+ECS_APPLIED_DEFINITIONS = '[{"cpu": 256.0, "essential": true, "image": "registry.example/unit:1", "name": "unit"}]'
+
+
+def replaced_resource(contract, kind, after, applied):
+    plan = {"resource_changes": [{"mode": "managed", "type": kind, "address": f"module.runtime.{kind}.unit",
+        "change": {"actions": ["delete", "create"], "after": after, "after_unknown": {"arn": True}}}]}
+    state = {"resources": [{"mode": "managed", "module": "module.runtime", "type": kind, "name": "unit",
+        "instances": [{"attributes": applied}]}]}
+    return lambda: contract.applied_state(plan, state)
+
+
+def test_applied_state_aceita_a_normalizacao_do_provider_na_task_definition_ecs_substituida(contract):
+    after = {"family": "unit", "ipc_mode": None, "pid_mode": None, "container_definitions": ECS_PLANNED_DEFINITIONS,
+             "network_mode": "awsvpc", "arn": None}
+    applied = dict(after, ipc_mode="", pid_mode="", container_definitions=ECS_APPLIED_DEFINITIONS, arn="resolved")
+    replaced_resource(contract, "aws_ecs_task_definition", after, applied)()
+    assert after["ipc_mode"] is None and after["container_definitions"] == ECS_PLANNED_DEFINITIONS
+
+
+@pytest.mark.parametrize("kind,attribute,planned,applied", [
+    ("aws_ecs_task_definition", "ipc_mode", None, "host"),
+    ("aws_ecs_task_definition", "pid_mode", None, "task"),
+    ("aws_ecs_task_definition", "container_definitions", ECS_PLANNED_DEFINITIONS, ECS_PLANNED_DEFINITIONS.replace("256", "512")),
+    ("aws_ecs_task_definition", "container_definitions", ECS_PLANNED_DEFINITIONS, ECS_PLANNED_DEFINITIONS.replace("true", "1")),
+    ("aws_ecs_task_definition", "container_definitions", ECS_PLANNED_DEFINITIONS, "not json"),
+    ("aws_ecs_task_definition", "network_mode", None, ""),
+    ("aws_iam_role", "description", None, ""),
+    ("aws_iam_role", "ipc_mode", None, ""),
+    ("aws_iam_role", "container_definitions", ECS_PLANNED_DEFINITIONS, ECS_APPLIED_DEFINITIONS),
+])
+def test_applied_state_continua_recusando_o_que_nao_e_normalizacao_do_provider_ecs(contract, kind, attribute, planned, applied):
+    after = {"family": "unit", "ipc_mode": None, "pid_mode": None, "container_definitions": ECS_PLANNED_DEFINITIONS,
+             "network_mode": "awsvpc", "description": "fixed", "arn": None}
+    after[attribute] = planned
+    observed = dict(after, arn="resolved")
+    if kind == "aws_ecs_task_definition":
+        observed.update(ipc_mode="", pid_mode="")
+    observed[attribute] = applied
+    with pytest.raises(ValueError):
+        replaced_resource(contract, kind, after, observed)()
 
 
 def test_bootstrap_accepts_only_issued_same_certificate_with_unchanged_pending_state(outputs, contract):
@@ -652,7 +768,7 @@ def test_current_deploy_proof_cannot_bind_another_published_plan(monkeypatch, tm
     members["proof.json"] = runtime.c.canonical(proof)
     chain.gov["admission_reference"] = chain.add_artifact(reference["run_id"], members, reference["workflow_path"],
         repository=reference["repository"], source=reference["source_sha"])
-    monkeypatch.setenv("CNESDATA_DELIVERY_GOVERNANCE", runtime.c.canonical(chain.gov).decode())
+    monkeypatch.setenv("CNESDATA_DELIVERY_GOVERNANCE", runtime.c.canonical(chain.public_governance()).decode())
     with pytest.raises(ValueError, match="historical/current proof binding"):
         runtime.admission("deploy")
 
@@ -672,6 +788,27 @@ def test_historical_phase_input_context_is_independently_governed(contract):
     governance["artifact_references"]["phase-inputs"] = governance["artifact_references"]["planned"]
     with pytest.raises(ValueError, match="circular"):
         historical_plan_governance(governance, "phase-a")
+
+
+@pytest.mark.parametrize("name", ["sub-staging", "sub-branch", "sub-customized", "reusable-pin", "reusable-role", "ref"])
+def test_oidc_refuses_claims_off_the_default_sub_and_the_pinned_reusable(monkeypatch, tmp_path, name):
+    """Amendment infra-ansible#55/6993274712: default `sub` plus a separate `job_workflow_ref` claim."""
+    from fixtures.cnesdata_session_chain import OwnerChain as Chain
+    from tools.cnesdata_delivery import runtime
+    chain = Chain(monkeypatch, tmp_path)
+    path = "VINIClUS/infra-ansible/.github/workflows/reusable-cnesdata-infra-"
+    reusable = path + "plan-gate.yml@" + chain.gov["gate_shas"]["plan"]
+    chain.oidc_claims = {
+        "sub-staging": {"sub": "repo:VINIClUS/CnesData:environment:staging"},
+        "sub-branch": {"sub": "repo:VINIClUS/CnesData:ref:refs/heads/main"},
+        "sub-customized": {"sub": "repo:VINIClUS/CnesData:environment:production:job_workflow_ref:" + reusable},
+        "reusable-pin": {"job_workflow_ref": path + "plan-gate.yml@" + "f" * 40},
+        "reusable-role": {"job_workflow_ref": path + "deploy-gate.yml@" + chain.gov["gate_shas"]["plan"]},
+        "ref": {"ref": "refs/heads/develop"},
+    }[name]
+    with pytest.raises(ValueError, match="OIDC governed claims"):
+        runtime.credentials("plan")
+    assert getattr(chain, "sts_request", None) is None
 
 
 def test_oidc_request_limits_session_to_authenticated_current_run(monkeypatch, tmp_path):
@@ -852,7 +989,7 @@ def test_session_policy_keeps_state_and_denies_other_evidence_runs(shared_bucket
                    "shared/cnesdata-delivery/prod/coordination/cnesdata-prod.lease.json"):
         resource = f"arn:aws:s3:::{state}/{suffix}"
         assert permitted("s3:GetObject", resource)
-        assert permitted("s3:PutObject", resource) is (suffix != "cnesdata/prod/opentofu.tfstate")
+        assert permitted("s3:PutObject", resource) is suffix.endswith((".tflock", "lease.json"))
         assert permitted("s3:DeleteObject", resource) is suffix.endswith(".tflock")
         assert permitted("s3:ListBucket", f"arn:aws:s3:::{state}", {"s3:prefix": suffix})
         assert permitted("kms:Encrypt", governance["state_kms_key_arn"], context | {"kms:EncryptionContext:aws:s3:arn": resource})
@@ -903,6 +1040,55 @@ def test_session_policy_fits_realistic_ids_arns_and_authenticated_plan_scope():
     assert len(value) + len(managed_arn(governance, "deploy")) <= 2048
 
 
+PROD_SESSION_PREFIX = "cnesdata/prod/pppp/"
+PROD_SESSION_SCOPES = {"plan-phase-inputs": ("plan", ("phase",)), "plan-phase-inputs-mais-1-historico": ("plan", ("phase", "history")),
+                       "plan-1-historico": ("plan", ("history",)), "deploy-planejado": ("deploy", ("planned",)),
+                       "deploy-planejado-mais-1-historico": ("deploy", ("planned", "history"))}
+
+
+def prod_length_session(role, names):
+    """Prod-length names: state bucket 48, evidence 45, evidence prefix 19, cnesdata-prod roles, 11-digit runs."""
+    from tools.cnesdata_delivery.session_policy import PhaseInputScope, request
+    account = "111122223333"
+    governance = {"account_id": account, "state_bucket": "s" * 48, "evidence_bucket": "e" * 45,
+        "state_kms_key_arn": f"arn:aws:kms:us-east-2:{account}:key/00000000-0000-4000-8000-000000000001",
+        "evidence_kms_key_arn": f"arn:aws:kms:us-east-2:{account}:key/00000000-0000-4000-8000-000000000002",
+        "evidence_prefix": PROD_SESSION_PREFIX,
+        "roles": {kind: f"arn:aws:iam::{account}:role/cnesdata-prod-{kind}" for kind in ("plan", "deploy")}}
+    scopes = {"phase": PhaseInputScope(PROD_SESSION_PREFIX + "phase-inputs/" + "c" * 40 + "/19876543210/1/*"),
+              "history": PROD_SESSION_PREFIX + "d" * 40 + "/19876543211/1/applied/*",
+              "planned": PROD_SESSION_PREFIX + "a" * 40 + "/19876543212/1/planned/*"}
+    return governance, scopes, request(governance, "b" * 40, 19876543299, 1, role, [scopes[name] for name in names])
+
+
+@pytest.mark.parametrize("case", sorted(PROD_SESSION_SCOPES))
+def test_sessao_do_gate_cabe_em_2048_com_nomes_de_tamanho_de_producao(case, capsys):
+    _, _, session = prod_length_session(*PROD_SESSION_SCOPES[case])
+    size = len(session["Policy"]) + sum(len(item["arn"]) for item in session["PolicyArns"])
+    with capsys.disabled():
+        print(f"session {case}: {size}")
+    assert size < 2048
+
+
+def test_sessao_do_plan_com_historico_le_mas_nao_escreve_nos_escopos_historicos():
+    from fixtures.cnesdata_iam_evaluation import effective
+    from fixtures.cnesdata_session_cases import expected_documents
+    governance, scopes, session = prod_length_session("plan", ("phase", "history"))
+    identity, managed = expected_documents(governance, "plan")
+    policy = json.loads(session["Policy"])
+    bucket = "arn:aws:s3:::" + governance["evidence_bucket"] + "/"
+    for scope in (scopes["phase"], scopes["history"]):
+        resource = bucket + scope[:-1] + "envelope.json"
+        assert effective(identity, managed, policy, "s3:GetObject", resource)
+        assert not effective(identity, managed, policy, "s3:PutObject", resource)
+    own = bucket + PROD_SESSION_PREFIX + "b" * 40 + "/19876543299/1/planned/plan.bin"
+    assert effective(identity, managed, policy, "s3:PutObject", own)
+    for scope in (scopes["phase"], scopes["history"]):
+        widened = copy.deepcopy(managed)
+        widened["Statement"].append({"Effect": "Allow", "Action": "s3:PutObject", "Resource": bucket + scope})
+        assert not effective(identity, widened, policy, "s3:PutObject", bucket + scope[:-1] + "envelope.json")
+
+
 def test_resolved_policy_widening_is_not_authorized_by_state_api_and_complete_matrix(contract):
     from fixtures.cnesdata_iam_sources import symbolic_phase_a, symbolic_state
     from test_cnesdata_delivery_lease import Store
@@ -922,11 +1108,10 @@ def test_resolved_policy_widening_is_not_authorized_by_state_api_and_complete_ma
     watchdog = Watchdog(owner, fixed_deadline=time.monotonic() + 3600, credential_deadline=time.monotonic() + 3600)
     aws = SimpleNamespace(call=lambda *args, **kwargs: {"RoleName": observed[address]["role"],
         "PolicyName": observed[address]["name"], "PolicyDocument": wide})
-    governance = {"readbacks": [{"service": "iam", "operation": "get_role_policy",
-        "parameters": {"RoleName": observed[address]["role"], "PolicyName": observed[address]["name"]},
-        "expected_sha256": "0" * 64}]}
+    calls = [{"service": "iam", "operation": "get_role_policy", "address": address,
+        "parameters": {"RoleName": observed[address]["role"], "PolicyName": observed[address]["name"]}}]
     with pytest.raises(ValueError):
-        reports = runtime._readbacks(aws, governance, watchdog, contract.canonical(state))
+        reports = runtime._readbacks(aws, calls, watchdog, (contract.canonical(state), None))
         rows = []
         for item in plan["resource_changes"]:
             attributes = observed[item["address"]]
@@ -953,6 +1138,9 @@ def test_source_resolver_derives_complete_grants_and_role_from_authenticated_hcl
                   "ArnEquals": {"ecs:cluster": f"arn:aws:ecs:{REGION}:{ACCOUNT}:cluster/cnesdata-prod-processor"}})
     expected = {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "dynamodb:PutItem" if kind == "seeder" else "ecs:RunTask",
         "Resource": resource, "Condition": condition}]}
+    if kind == "verifier":
+        expected["Statement"].append({"Effect": "Allow", "Action": "ecs:DescribeTasks",
+            "Resource": f"arn:aws:ecs:{REGION}:{ACCOUNT}:task/cnesdata-prod-processor/*", "Condition": condition})
     observed[address]["policy"] = json.dumps(expected)
     resolver = SourceResolver(plan, context["source_files"], context)
     resolver.precheck(address)
@@ -996,7 +1184,8 @@ def test_completed_retry_reads_original_receipt_without_mutation(monkeypatch, tm
     monkeypatch.setattr(runtime, "previous_success", lambda *args, **kwargs: result)
     monkeypatch.setattr(contract, "validate_envelope", lambda *args, **kwargs: plan)
     monkeypatch.setattr(contract, "applied_state", lambda *args: None)
-    monkeypatch.setattr(contract, "drift_coverage", lambda *args: None)
+    monkeypatch.setattr(contract, "drift_coverage", lambda *args, **kwargs: None)
+    monkeypatch.setattr(runtime, "_stage_calls", lambda *args: [])
     monkeypatch.setattr(runtime, "_readbacks", lambda *args: [])
     monkeypatch.setattr(outputs, "acm", lambda *args: {"exact": "original"})
     monkeypatch.setattr(runtime.subprocess, "run", lambda *args, **kwargs: pytest.fail("retry cannot launch product child"))
@@ -1099,29 +1288,21 @@ def test_execute_preserves_readback_time_through_post_release_latency(monkeypatc
     attrs = state["resources"][0]["instances"][0]["attributes"]
     address = "aws_acm_certificate.static_web"
     plan = c.loads(chain.plan_files["plan.json"], state=True)
-    plan["resource_changes"][0]["change"]["after"] = attrs
+    plan["resource_changes"][0]["change"]["after"] = {k: v for k, v in attrs.items() if k != "arn"}
+    plan["resource_changes"][0]["change"]["after_unknown"] = {"arn": True}
     chain.plan_files["plan.json"] = c.canonical(plan)
-    expected = {"Table": attrs}
-    chain.gov["readbacks"] = [{
-        "service": "dynamodb", "operation": "describe_table",
-        "parameters": {"TableName": "fixture"},
-        "expected_sha256": c.sha(c.canonical(expected)),
-    }]
+    chain.gov["readbacks"] = {"before": [], "after": [
+        {"service": "acm", "operation": "describe_certificate", "address": address}]}
     chain.gov["drift_matrix"]["after"] = [
         {"address": address, "attribute": field, "readback": 0,
-         "path": ["Table", field], "encoding": "identity"}
+         "path": ["Certificate", field], "encoding": "identity"}
         for field in attrs
     ]
     base_sdk, base_process = chain.sdk, chain.process
     def sdk(service, operation, parameters):
-        if service == "dynamodb":
-            return expected | {"ResponseMetadata": {
-                "HTTPHeaders": {"date": formatdate(time.time(), usegmt=True)},
-                "RequestId": "independent-drift-boundary",
-            }}
         if service == "acm":
             assert operation == "describe_certificate"
-            return {"Certificate": certificate, "ResponseMetadata": {
+            return {"Certificate": certificate | attrs, "ResponseMetadata": {
                 "HTTPHeaders": {"date": formatdate(time.time(), usegmt=True)},
                 "RequestId": "independent-certificate-boundary",
             }}
@@ -1221,3 +1402,37 @@ def test_complete_artifact_inventory_rejects_shared_attempt_second(contract, pro
         artifact_id = references[target]["artifact_id"]
         assert not any(path.endswith(f"/artifacts/{artifact_id}/zip") for path in calls)
         assert (contract.REPOSITORY, artifact_id) not in api.expiries
+
+
+# Amendment infra-ansible#55/6993274712: the CnesData `production` environment admits only `main`, so every gate
+# asserts the caller ref and the run branch as `main`. Exact per-file counts make a dropped or retargeted assertion fail.
+REUSABLE_BRANCH_SITES = {
+    "reusable-cnesdata-application-gate.yml": (1, 1),
+    "reusable-cnesdata-infra-plan-gate.yml": (1, 0),
+    "reusable-cnesdata-infra-deploy-gate.yml": (1, 0),
+    "reusable-cnesdata-infra-audit-gate.yml": (1, 0),
+    "reusable-cnesdata-signing-gate.yml": (3, 3),
+    "reusable-cnesdata-host-deploy-gate.yml": (2, 0),
+}
+
+
+@pytest.mark.parametrize("name", sorted(REUSABLE_BRANCH_SITES))
+def test_reusables_admit_only_the_main_trail(name):
+    import re
+    text = (ROOT / ".github/workflows" / name).read_text()
+    refs, branches = REUSABLE_BRANCH_SITES[name]
+    assert "develop" not in text
+    assert re.findall(r'"refs/heads/[A-Za-z0-9_./-]+"', text) == ['"refs/heads/main"'] * refs
+    assert re.findall(r'head_branch"\] == "[A-Za-z0-9_./-]+"', text) == ['head_branch"] == "main"'] * branches
+
+
+def test_delivery_tools_carry_no_develop_branch_literal_but_the_cross_repo_check_name():
+    """Every branch assertion of the trail is `main`. The only `develop` left is `source-develop-checks`, a check name
+    emitted by CnesData evidence that renames only together with its emitter (CnesData R3)."""
+    import ast
+    found = {}
+    for path in sorted((ROOT / "tools/cnesdata_delivery").glob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text())):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) and "develop" in node.value:
+                found.setdefault(path.name, []).append(node.value)
+    assert found == {"provenance.py": ["source-develop-checks"]}

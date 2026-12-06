@@ -5,6 +5,7 @@ import json
 import pytest
 
 from tools.cnesdata_delivery import session_policy
+from tools.cnesdata_delivery.coordination_lease import KEY
 
 
 def governance():
@@ -12,6 +13,7 @@ def governance():
     return {
         "account_id": account,
         "role": "plan",
+        "report_hmac_key": "5a" * 32,
         "roles": {
             role: f"arn:aws:iam::{account}:role/cnesdata-infra-{role}"
             for role in ("plan", "deploy")
@@ -31,7 +33,7 @@ def test_inline_dinamico_nao_preserva_poderes_estaticos_por_catch_all(role):
     assert not any(statement.get("Action") == "*" for statement in policy["Statement"])
     assert not any("NotResource" in statement for statement in policy["Statement"])
     assert all(
-        "cnesdata-state-4f6e21" not in json.dumps(statement)
+        "cnesdata-state-4f6e21" not in json.dumps(statement).replace("cnesdata-state-4f6e21/" + KEY, "")
         for statement in policy["Statement"]
     )
 
