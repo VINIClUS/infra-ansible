@@ -126,6 +126,19 @@ def _checked_index(raw_index, *, stage, run):
     return index
 
 
+def _listed_read(api, path, raw=False):
+    """GET of an artifact the listing already shows: GitHub may answer 404 for seconds after it (read-after-list), so
+    that 404 is a missed poll (None); any other status propagates."""
+    from tools.cnesdata_delivery.provenance import GitHubHTTPFailure
+    try:
+        return api.read(path, raw=raw)
+    except GitHubHTTPFailure as error:
+        if error.status != 404:
+            raise
+        print("stage_wait=marker_not_readable status=404", flush=True)
+        return None
+
+
 def _marker(api, run, job, *, stage, now):
     """The unique marker inside this job's interval: None while it is not listed, ValueError on anything else."""
     from tools.cnesdata_delivery.provenance import unzip
@@ -138,12 +151,16 @@ def _marker(api, run, job, *, stage, now):
     if not found:
         return None
     path = f"{_root()}/artifacts/{found[0]['id']}"
-    metadata = api.read(path)
+    metadata = _listed_read(api, path)
+    if metadata is None:
+        return None
     c.require(metadata["id"] == found[0]["id"] and metadata["name"] == name and metadata["digest"] == found[0]["digest"]
               and metadata["workflow_run"]["id"] == run["id"] and metadata["workflow_run"]["head_sha"] == run["head_sha"]
               and metadata.get("expired") is False, "stage-open marker metadata")
     c.require(c.instant(job["started_at"]) <= c.instant(metadata["created_at"]) <= now, "stage-open marker interval")
-    raw = api.read(path + "/zip", raw=True)
+    raw = _listed_read(api, path + "/zip", raw=True)
+    if raw is None:
+        return None
     c.require("sha256:" + c.sha(raw) == metadata["digest"], "stage-open marker archive bytes")
     files = unzip(raw)
     c.require(set(files) == {"index.json"}, "stage-open marker members")
