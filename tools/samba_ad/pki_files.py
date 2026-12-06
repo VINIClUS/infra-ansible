@@ -36,7 +36,8 @@ def role_paths(profile=None):
     files = [library / "frontend.js", library / "tools/__init__.py",
              library / "tools/samba_ad/__init__.py"]
     files += [library / "tools/samba_ad" / (name + ".py") for name in
-              ["compatibility", "ca_substrate", "pki", "pki_contract", "pki_files", "pki_runtime", "pki_material", "pki_ca"]]
+              ["compatibility", "ca_substrate", "pki_profiles", "pki", "pki_contract", "pki_files", "pki_runtime",
+               "pki_material", "pki_ca", "pki_telemetry"]]
     if profile is not None:
         files += [Path("/etc/samba-ad-pki/requests") / (profile + ".json")]
         files += [Path("/etc/systemd/system") / ("samba-ad-pki-" + profile + "." + suffix)
