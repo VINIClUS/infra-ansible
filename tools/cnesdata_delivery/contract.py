@@ -3,8 +3,10 @@
 No network/credentials here. The consumer-owned JSON schema remains #468's work.
 """
 import hashlib
+import hmac
 import json
 import re
+import unicodedata
 from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import PurePosixPath
@@ -21,8 +23,25 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def scheduler_preflight(plan, state):
-    """Compare resolved saved-plan inputs to the *previous* applied revisions."""
+SCHEDULER_FIXED_IAM = {("aws_iam_role", "scheduler"), ("aws_iam_role_policy", "run")}
+SCHEDULER_FIXED_MODES = {"recovery", "audit"}
+
+
+def _scheduler_instances(state):
+    """Managed instances under module.schedulers beyond the unconditional bootstrap IAM."""
+    found = 0
+    for resource in state.get("resources", []) if state is not None else []:
+        module = resource.get("module", "")
+        in_schedulers = re.fullmatch(r"module\.schedulers(?:[.\[].*)?", module)
+        if resource.get("mode") != "managed" or not in_schedulers:
+            continue
+        fixed = module == "module.schedulers" and (resource["type"], resource["name"]) in SCHEDULER_FIXED_IAM
+        found += sum(not (fixed and instance.get("index_key") in SCHEDULER_FIXED_MODES)
+                     for instance in resource.get("instances", []))
+    return found
+
+
+def _scheduler_inputs(plan):
     variables = plan.get("variables")
     require(type(variables) is dict, "scheduler resolved variables absent")
     inputs = {}
@@ -30,6 +49,23 @@ def scheduler_preflight(plan, state):
         value = variables.get(f"scheduler_{mode}_task_definition_arn")
         require(type(value) is dict and set(value) == {"value"}, "scheduler unresolved input")
         inputs[mode] = value["value"]
+    return inputs
+
+
+def _initial_scheduler_stage(inputs, state):
+    # Initial bootstrap (including the first Phase A after bootstrap) has
+    # neither applied revisions nor Schedulers. Missing output alone is no proof.
+    resources = state.get("resources", []) if state is not None else []
+    require(not any(resource.get("mode") == "managed"
+                    and resource.get("type") in {"aws_ecs_task_definition", "aws_scheduler_schedule"}
+                    and resource.get("instances") for resource in resources)
+            and all(value is None for value in inputs.values()),
+            "scheduler output absent outside initial bootstrap")
+
+
+def scheduler_preflight(plan, state):
+    """Compare resolved saved-plan inputs to the *previous* applied revisions."""
+    inputs = _scheduler_inputs(plan)
     outputs = state.get("outputs", {}) if state is not None else {}
     require(type(outputs) is dict, "scheduler prior outputs malformed")
     output = outputs.get("processor_task_definition_arns")
@@ -37,23 +73,90 @@ def scheduler_preflight(plan, state):
             "scheduler prior output malformed")
     revisions = output["value"] if output is not None else None
     if revisions is None or revisions == {}:
-        # Initial bootstrap (including the first Phase A after bootstrap) has
-        # neither applied revisions nor Schedulers. Missing output alone is no proof.
-        resources = state.get("resources", []) if state is not None else []
-        require(not any(resource.get("mode") == "managed"
-                        and resource.get("type") in {"aws_ecs_task_definition", "aws_scheduler_schedule"}
-                        and resource.get("instances") for resource in resources)
-                and all(value is None for value in inputs.values()),
-                "scheduler output absent outside initial bootstrap")
-        return
+        return _initial_scheduler_stage(inputs, state)
     require(type(revisions) is dict and set(revisions) == {"unit", "recovery", "audit"},
             "scheduler complete prior revision map required")
     for value in revisions.values():
         require(type(value) is str and re.fullmatch(
             r"arn:aws:ecs:us-east-2:[0-9]{12}:task-definition/[A-Za-z0-9_-]+:[1-9][0-9]*", value),
             "scheduler invalid prior revision")
+    if all(value is None for value in inputs.values()) and not _scheduler_instances(state):
+        # A3 sections 5 and 6: a later Phase A leaves Schedulers untouched; with none
+        # applied, null inputs create none, so no applied route can go stale.
+        return
     require(all(inputs[mode] == revisions[mode] for mode in inputs),
             "scheduler input differs from prior applied revision")
+
+
+def _same_json(left, right):
+    try:
+        return canonical(loads(left.encode(), state=True)) == canonical(loads(right.encode(), state=True))
+    except ValueError:
+        return False
+
+
+def _provider_normalized(kind, expected, actual):
+    """The AWS provider applies ECS task definitions with null modes as "" and re-serialized definitions."""
+    if kind != "aws_ecs_task_definition" or type(expected) is not dict or type(actual) is not dict:
+        return expected
+    resolved = dict(expected)
+    for key in ("ipc_mode", "pid_mode"):
+        if key in expected and expected[key] is None and actual.get(key) == "":
+            resolved[key] = ""
+    planned, applied = expected.get("container_definitions"), actual.get("container_definitions")
+    if type(planned) is str and type(applied) is str and _same_json(planned, applied):
+        resolved["container_definitions"] = applied
+    return resolved
+
+
+def _is_zero(value, zero):
+    if type(zero) is int:
+        return type(value) in (int, Decimal) and value == 0
+    return type(value) is type(zero) and value == zero
+
+
+def _block_expressions(found, key, planned):
+    """Static block entries whose constants fit the planned item; a dynamic-only block is unconfigured."""
+    if found is None or key not in found:
+        return None if found is None else {}
+    entries = found[key]
+    if type(entries) is not list or not all(type(entry) is dict for entry in entries):
+        return None
+    merged = {}
+    for entry in entries:
+        if all(planned.get(name) is None or planned.get(name) == value["constant_value"]
+               for name, value in entry.items() if type(value) is dict and "constant_value" in value):
+            for name, value in entry.items():
+                merged[name] = merged.get(name, []) + value if type(value) is list else value
+    return merged
+
+
+def _zeroed(expected, actual, zero, expressions, path):
+    if type(expected) is not dict or type(actual) is not dict:
+        return expected
+    resolved = dict(expected)
+    for key, planned in expected.items():
+        name, observed = path + key, actual.get(key)
+        if planned is None and name in zero and _is_zero(observed, zero[name]):
+            found = expressions()
+            resolved[key] = observed if found is not None and key not in found else planned
+        elif (type(planned) is list and type(observed) is list and len(planned) == len(observed)
+              and any(other.startswith(name + ".") for other in zero)):
+            resolved[key] = [_zeroed(inner, seen, zero, lambda inner=inner, key=key: _block_expressions(
+                expressions(), key, inner), name + ".") for inner, seen in zip(planned, observed)]
+    return resolved
+
+
+def _create_zero_values(plan, item, expected, actual):
+    """At create, the AWS provider stores unconfigured optional, non-computed attributes as their schema zero."""
+    from tools.cnesdata_delivery.lifecycle_contract import CREATE_ZERO_VALUES, _configured_expressions
+    if "create" not in item["change"].get("actions", ()):
+        return expected
+    cache = []
+    def expressions():
+        cache[:] = cache or [_configured_expressions(plan, item)]
+        return cache[0]
+    return _zeroed(expected, actual, CREATE_ZERO_VALUES.get(item.get("type"), {}), expressions, "")
 
 
 def applied_state(plan, state):
@@ -93,8 +196,9 @@ def applied_state(plan, state):
     require(len(changes) == len({item["address"] for item in changes})
             and set(observed) == {item["address"] for item in changes}, "saved-plan state resource set")
     for item in changes:
-        change = item["change"]
-        match(change["after"], observed[item["address"]], change.get("after_unknown", False))
+        change, actual = item["change"], observed[item["address"]]
+        expected = _provider_normalized(item.get("type"), change["after"], actual)
+        match(_create_zero_values(plan, item, expected, actual), actual, change.get("after_unknown", False))
     for name, change in plan.get("output_changes", {}).items():
         if change["after"] is None and not change.get("after_unknown"):
             require(name not in state.get("outputs", {}), "saved-plan removed output")
@@ -103,17 +207,8 @@ def applied_state(plan, state):
             match(change["after"], state["outputs"][name]["value"], change.get("after_unknown", False))
 
 
-def drift_coverage(plan, reports, matrix, source_sha, purpose, stage, state=None):
-    """Every managed attribute must have a source-bound live projection.
-
-    This deliberately refuses unsupported/unobservable fields. A production
-    matrix and concrete provider/API projections remain an owner handoff;
-    a nonempty collection of chosen API hashes cannot stand in for coverage.
-    """
-    closed(matrix, "matrix_version source_sha purpose before after")
-    require(type(matrix["matrix_version"]) is int and matrix["matrix_version"] == 1
-            and matrix["source_sha"] == source_sha and matrix["purpose"] == purpose
-            and stage in {"before", "after"}, "governed drift matrix identity")
+def stage_expectation(plan, stage, state=None):
+    """Attributes expected per address: saved-plan before, or applied state after."""
     changes = {item["address"]: item["change"] for item in plan.get("resource_changes", [])
                if item.get("mode") == "managed"}
     expected = {address: change[stage] for address, change in changes.items() if change[stage] is not None}
@@ -128,32 +223,293 @@ def drift_coverage(plan, reports, matrix, source_sha, purpose, stage, state=None
             for instance in resource.get("instances", []):
                 suffix = "[" + canonical(instance["index_key"])[:-1].decode() + "]" if "index_key" in instance else ""
                 expected[prefix + suffix] = instance["attributes"]
-    required = {(address, name) for address, values in expected.items() for name in values}
+    return expected
+
+
+SPEC_FIELDS = {"service", "operation", "address", "parameters", "absent", "members"}
+
+
+def _readback_specs(specs, reports):
+    if specs is None:
+        return
+    require(type(specs) is list and len(specs) == len(reports), "drift readback specs")
+    for spec in specs:
+        require(type(spec) is dict and {"service", "operation", "address"} <= set(spec) <= SPEC_FIELDS
+                and ("members" not in spec or (spec["service"], spec["operation"]) == ("scheduler", "list_schedules"))
+                and type(spec.get("absent", False)) is bool, "drift readback spec fields")
+
+
+def _bind(spec, report, row):
+    require(spec["address"] == row["address"], "readback address binding")
+    require(report.get("service") == spec["service"] and report.get("operation") == spec["operation"],
+            "readback report binding")
+
+
+STRICT_ENCODINGS = {"identity", "json"}
+ENCODINGS = STRICT_ENCODINGS | {"tags-kv", "json-set", "ecs-container-definitions", "scheduler-target"}
+EMPTY = (None, [], {})
+
+
+def _json(value):
+    return loads(value.encode()) if type(value) is str else value
+
+
+def _iam_one(value):
+    return value[0] if type(value) is list and len(value) == 1 else value
+
+
+def _iam_statement(item):
+    if type(item) is not dict:
+        return item
+    result = {key: _iam_one(value) if key in ("Action", "NotAction", "Resource", "NotResource") else value
+              for key, value in item.items()}
+    if type(item.get("Principal")) is dict:
+        result["Principal"] = {key: _iam_one(value) for key, value in item["Principal"].items()}
+    if type(item.get("Condition")) is dict:
+        result["Condition"] = {operator: {key: _iam_one(value) for key, value in keys.items()}
+                               if type(keys) is dict else keys for operator, keys in item["Condition"].items()}
+    return result
+
+
+def _iam_document(value):
+    """IAM returns single-element policy arrays as scalars; only IAM policy documents compare in that form."""
+    if type(value) is not dict or "Statement" not in value:
+        return value
+    statements = value["Statement"]
+    return value | {"Statement": [_iam_statement(item) for item in statements] if type(statements) is list
+                    else _iam_statement(statements)}
+
+
+def _tags(value):
+    require(type(value) is list, "drift tags projection")
+    tags = {}
+    for item in value:
+        require(type(item) is dict and set(item) == {"Key", "Value"} and type(item["Key"]) is str
+                and type(item["Value"]) is str and item["Key"] not in tags, "drift tags projection")
+        tags[item["Key"]] = item["Value"]
+    return tags
+
+
+def _members(value):
+    value = [] if value is None else _json(value)
+    require(type(value) is list, "drift set projection")
+    return sorted(canonical(item).decode() for item in value)
+
+
+def _compact(value):
+    if type(value) is dict:
+        return {key: _compact(item) for key, item in value.items() if item not in EMPTY}
+    if type(value) is list:
+        return [_compact(item) for item in value]
+    return value
+
+
+def _named(items):
+    require(type(items) is list and all(type(item) is dict and type(item.get("name")) is str for item in items)
+            and len({item["name"] for item in items}) == len(items), "drift container projection")
+    return sorted(items, key=lambda item: item["name"])
+
+
+CONTAINER_DEFAULTS = {"cpu": 0}
+
+
+def _containers(value):
+    containers = _named(_compact(_json(value)))
+    for container in containers:
+        for key, default in CONTAINER_DEFAULTS.items():
+            if key in container and type(container[key]) is type(default) and container[key] == default:
+                del container[key]
+        for key in ("environment", "secrets"):
+            if key in container:
+                container[key] = _named(container[key])
+    return containers
+
+
+TARGET_TOP = (("arn", "Arn"), ("role_arn", "RoleArn"), ("input", "Input"))
+TARGET_ECS = (("task_definition_arn", "TaskDefinitionArn"), ("task_count", "TaskCount"),
+              ("launch_type", "LaunchType"), ("platform_version", "PlatformVersion"), ("group", "Group"),
+              ("reference_id", "ReferenceId"), ("enable_ecs_managed_tags", "EnableECSManagedTags"),
+              ("enable_execute_command", "EnableExecuteCommand"), ("propagate_tags", "PropagateTags"))
+TARGET_RETRY = (("maximum_event_age_in_seconds", "MaximumEventAgeInSeconds"),
+                ("maximum_retry_attempts", "MaximumRetryAttempts"))
+TARGET_SETS = {"capacity_provider_strategy": ("CapacityProviderStrategy", (
+    ("base", "base"), ("capacity_provider", "capacityProvider"), ("weight", "weight"))),
+    "placement_constraints": ("PlacementConstraints", (("expression", "expression"), ("type", "type"))),
+    "placement_strategy": ("PlacementStrategy", (("field", "field"), ("type", "type")))}
+
+
+def _prune(value):
+    if type(value) is dict:
+        value = {key: item if key in ("tags", "Tags") else _prune(item)
+                 for key, item in value.items()}
+        return {key: item for key, item in value.items() if item not in EMPTY and item != ""}
+    if type(value) is list:
+        pruned = (_prune(item) for item in value)
+        return [item for item in pruned if item not in EMPTY and item != ""]
+    return value
+
+
+def _one(value):
+    require(value in (None, []) or (type(value) is list and len(value) == 1), "drift target projection")
+    return value[0] if value else None
+
+
+def _target_pick(source, pairs, side, allowed):
+    source = {} if source is None else source
+    require(type(source) is dict and set(source) <= allowed, "drift target projection")
+    return {pair[0]: source[pair[side]] for pair in pairs if source.get(pair[side]) not in EMPTY}
+
+
+def _target_sets(source, side):
+    result = {}
+    for key, (api, pairs) in TARGET_SETS.items():
+        items = source.get(key if side == 0 else api) or []
+        require(type(items) is list, "drift target projection")
+        names = {pair[side] for pair in pairs}
+        rows = [_target_pick(item, pairs, side, names) for item in items]
+        encoded = [canonical(row).decode() for row in rows]
+        result[key] = encoded if key == "placement_strategy" else sorted(encoded)
+    return result
+
+
+def _target_network(source, side):
+    if side == 0:
+        block = _one(source.get("network_configuration"))
+        block = {} if block is None else block
+        public = block.get("assign_public_ip")
+        keys = {"assign_public_ip", "security_groups", "subnets"}
+        require(set(block) <= keys, "drift target projection")
+        data = {"security_groups": block.get("security_groups"), "subnets": block.get("subnets"),
+                "assign_public_ip": None if public is None else "ENABLED" if public else "DISABLED"}
+    else:
+        outer = source.get("NetworkConfiguration") or {}
+        require(set(outer) <= {"awsvpcConfiguration"}, "drift target projection")
+        block = outer.get("awsvpcConfiguration") or {}
+        require(set(block) <= {"AssignPublicIp", "SecurityGroups", "Subnets"}, "drift target projection")
+        data = {"security_groups": block.get("SecurityGroups"), "subnets": block.get("Subnets"),
+                "assign_public_ip": block.get("AssignPublicIp")}
+    return {key: sorted(item) if type(item) is list else item for key, item in data.items() if item not in EMPTY}
+
+
+def _target_tags(source, side):
+    tags = source.get("tags" if side == 0 else "Tags")
+    if side == 1 and tags:
+        require(type(tags) is list and all(type(item) is dict for item in tags), "drift target projection")
+        keys = [key for item in tags for key in item]
+        require(len(keys) == len(set(keys)), "drift target projection")
+        tags = {key: item[key] for item in tags for key in item}
+    return tags or {}
+
+
+def _target_keys(side):
+    if side == 0:
+        return ({"arn", "role_arn", "input", "dead_letter_config", "ecs_parameters", "retry_policy"},
+                {pair[0] for pair in TARGET_ECS} | {"tags", "network_configuration"} | set(TARGET_SETS))
+    return ({"Arn", "RoleArn", "Input", "DeadLetterConfig", "EcsParameters", "RetryPolicy"},
+            {pair[1] for pair in TARGET_ECS} | {"Tags", "NetworkConfiguration"}
+            | {api for api, _ in TARGET_SETS.values()})
+
+
+def _target(source, side):
+    top, ecs_keys = _target_keys(side)
+    source = _prune(source)
+    require(type(source) is dict and all(key in top or source[key] in EMPTY for key in source),
+            "drift target projection")
+    pick = lambda value, pairs: _target_pick(value, pairs, side, {pair[side] for pair in pairs})
+    shape = (lambda name, api: _one(source.get(name))) if side == 0 else (lambda name, api: source.get(api))
+    ecs = shape("ecs_parameters", "EcsParameters") or {}
+    require(type(ecs) is dict and all(key in ecs_keys or ecs[key] in EMPTY for key in ecs),
+            "drift target projection")
+    dead = pick(shape("dead_letter_config", "DeadLetterConfig"), (("arn", "Arn"),))
+    return _compact({
+        **_target_pick(source, TARGET_TOP, side, top),
+        "dead_letter_arn": dead.get("arn"),
+        "retry": pick(shape("retry_policy", "RetryPolicy"), TARGET_RETRY),
+        "ecs": {**_target_pick(ecs, TARGET_ECS, side, ecs_keys), **_target_sets(ecs, side), "network": _target_network(ecs, side),
+                "tags": _target_tags(ecs, side)}})
+
+
+def _scheduler_target(value, observed):
+    return _target(_one(value) or {}, 0), _target(observed, 1)
+
+
+def _encoded(encoding, value, observed):
+    if encoding == "scheduler-target":
+        return _scheduler_target(value, observed)
+    if encoding == "json":
+        return _iam_document(_json(value)), _iam_document(_json(observed))
+    if encoding == "tags-kv":
+        return {} if value is None else value, _tags(observed)
+    if encoding == "json-set":
+        return _members(value), _members(observed)
+    if encoding == "ecs-container-definitions":
+        return _containers(value), _containers(observed)
+    return value, observed
+
+
+def _omitted(value, omitted):
+    require(omitted is not None and canonical(value) in {canonical(item) for item in omitted}, "drift response field")
+
+
+def _projection(row, observed, value, encodings, omitted=None):
+    require(type(row["path"]) is list and len(row["path"]) <= 32, "drift response path")
+    require(row["encoding"] in encodings, "unknown drift projection encoding")
+    for depth, component in enumerate(row["path"]):
+        if type(observed) is dict:
+            require(type(component) is str, "drift response field")
+            if component not in observed:
+                require(depth > 0 or len(row["path"]) == 1, "drift response field")
+                return _omitted(value, omitted)
+        else:
+            require(type(observed) is list and type(component) is int and 0 <= component < len(observed), "drift response index")
+        observed = observed[component]
+    value, observed = _encoded(row["encoding"], value, observed)
+    require(canonical(value) == canonical(observed), "saved-plan live functional drift")
+
+
+def drift_coverage(plan, reports, matrix, source_sha, purpose, stage, state=None, *, specs=None, envelope=None):
+    """Every managed attribute must have a source-bound live projection.
+
+    This deliberately refuses unsupported/unobservable fields. A production
+    matrix and concrete provider/API projections remain an owner handoff;
+    a nonempty collection of chosen API hashes cannot stand in for coverage.
+    With `specs`, each row is bound to the spec of its own address; with an
+    `envelope` (matrix_version 2), coverage is the envelope's COVERED set.
+    """
+    closed(matrix, "matrix_version source_sha purpose before after" + (" absent" if envelope is not None else ""))
+    require(type(matrix["matrix_version"]) is int and matrix["matrix_version"] == (1 if envelope is None else 2)
+            and matrix["source_sha"] == source_sha and matrix["purpose"] == purpose
+            and stage in {"before", "after"}, "governed drift matrix identity")
+    require(envelope is None or specs is not None, "drift readback specs")
+    _readback_specs(specs, reports)
+    expected = stage_expectation(plan, stage, state)
+    required = envelope.required(plan, expected) if envelope is not None else {
+        (address, name) for address, values in expected.items() for name in values}
     rows = matrix[stage]
     require(type(rows) is list and len(rows) <= 4096, "bounded drift coverage")
-    seen = set()
+    seen, used = set(), set()
     for row in rows:
         closed(row, "address attribute readback path encoding")
+        if envelope is not None:
+            envelope.observable(row)
         key = (row["address"], row["attribute"])
         require(key in required and key not in seen, "unknown/duplicate drift coverage")
         seen.add(key)
         index = row["readback"]
         require(type(index) is int and 0 <= index < len(reports), "drift readback reference")
-        require(type(row["path"]) is list and len(row["path"]) <= 32, "drift response path")
-        observed = reports[index]["observed"]
-        for component in row["path"]:
-            if type(observed) is dict:
-                require(type(component) is str and component in observed, "drift response field")
-            else:
-                require(type(observed) is list and type(component) is int and 0 <= component < len(observed), "drift response index")
-            observed = observed[component]
-        value = expected[row["address"]][row["attribute"]]
-        require(row["encoding"] in {"identity", "json"}, "unknown drift projection encoding")
-        if row["encoding"] == "json":
-            value = loads(value.encode()) if type(value) is str else value
-            observed = loads(observed.encode()) if type(observed) is str else observed
-        require(canonical(value) == canonical(observed), "saved-plan live functional drift")
+        if specs is not None:
+            _bind(specs[index], reports[index], row)
+            used.add(index)
+        if envelope is not None:
+            envelope.bind(specs[index], row)
+        _projection(row, reports[index]["observed"], expected[row["address"]][row["attribute"]],
+                    STRICT_ENCODINGS if envelope is None else ENCODINGS,
+                    None if envelope is None else envelope.omitted(row))
     require(seen == required, "incomplete governed drift coverage; Production blocked")
+    if envelope is not None:
+        envelope.absent(plan, matrix["absent"], (specs, reports, used), stage)
+    inventories = {index for index, spec in enumerate(specs or []) if "members" in spec}
+    require(specs is None or used | inventories == set(range(len(specs))), "orphan readback")
 
 
 def closed(value, fields):
@@ -168,6 +524,23 @@ def sha(data):
 def digest(value, length=64):
     require(type(value) is str and re.fullmatch(r"[0-9a-f]{%d}" % length, value), "digest")
     return value
+
+
+def gate_sha(governance, role):
+    """Args: governance, role. Returns: the reviewed reusable sha. Raises: ValueError absent, malformed or sentinel."""
+    shas = governance.get("gate_shas")
+    require(type(shas) is dict and role in shas, f"gate_shas role absent role={role}")
+    value = shas[role]
+    require(type(value) is str and re.fullmatch(r"[0-9a-f]{40}", value), f"gate_shas malformed role={role}")
+    require(value != "0" * 40, f"gate_shas sentinel role={role}")
+    return value
+
+
+def require_audit_gate(governance):
+    """Args: governance. Raises: ValueError when gate_shas carries plan or deploy without a valid audit sha."""
+    shas = governance.get("gate_shas")
+    if type(shas) is dict and ("plan" in shas or "deploy" in shas):
+        gate_sha(governance, "audit")
 
 
 def integer(value, minimum=1, maximum=2**53 - 1):
@@ -202,6 +575,15 @@ def _pairs(pairs):
         require(key not in value, "duplicate JSON key")
         value[key] = item
     return value
+
+
+def governance_bytes(raw, limit):
+    from tools.cnesdata_delivery.ext2_transport import governance_bytes as decode
+    return decode(raw, limit)
+
+
+def governance(raw, limit):
+    return loads(governance_bytes(raw, limit), canonical=True, limit=limit)
 
 
 def loads(data, *, state=False, canonical=False, limit=LIMIT):
@@ -299,7 +681,7 @@ def budget(product, aggregate, paid_actions):
     require(money(product) <= 8 and money(aggregate) < 15 and paid_actions == "0.00", "budget freeze/paid fallback")
 
 
-def validate_cost(value, *, purpose, stage, evidence, manifest, now):
+def validate_cost(value, *, purpose, stage, evidence, manifest, now, source_manifest_sha256):
     common = "verdict evidence_sha256 manifest_sha256 product_monthly_usd aggregate_monthly_usd paid_actions_limit_usd calculated_at expires_at scope cloudfront"
     pre = value.get("scope") == "pre-activation"
     closed(value, common + (" activation dns workloads unbound_monthly_usd" if pre else ""))
@@ -316,6 +698,8 @@ def validate_cost(value, *, purpose, stage, evidence, manifest, now):
             and evidence["measurement"]["checkpoint"] == stage, "measured cost/checkpoint; no selfhash")
     require(sha(canonical(manifest)) == digest(value["manifest_sha256"])
             == evidence["measurement"]["manifest_sha256"], "separate financial manifest")
+    require(evidence["measurement"].get("source_manifest_sha256") == digest(source_manifest_sha256),
+            "cost manifest bound to authenticated source manifest")
     require(manifest["source_sha"] == stage["source_sha"] and manifest["gross"] is True
             and manifest["credits_usd"] == "0.00" and manifest["calculated_at"] == value["calculated_at"]
             and manifest["expires_at"] == value["expires_at"], "gross source-bound ledger without credits")
@@ -374,24 +758,92 @@ def _secrets(value):
     if isinstance(value, dict):
         for key, child in value.items():
             require(key.lower() not in {"password", "private_key", "secret_access_key", "access_token"}
-                    or child in (None, ""), "secret material")
+                    or child in (None, "") or type(child) is bool, "secret material")
             _secrets(child)
     elif isinstance(value, list):
         for child in value:
             _secrets(child)
 
 
-def public_safe(value):
+ACCOUNT_SEPARATOR = r"[-_ ./:\u200b\u200c\u200d\u2060\ufeff]"
+ACCOUNT_GROUPS = r"([0-9]{4})%s([0-9]{4})%s([0-9]{4})" % (ACCOUNT_SEPARATOR, ACCOUNT_SEPARATOR)
+ACCOUNT_LIKE = re.compile(r"(?<![0-9A-Za-z])(?:[0-9]{12}|%s)(?![0-9A-Za-z])" % ACCOUNT_GROUPS)
+PRIVATE_KEYS = {"password", "secret", "token", "access_key_id", "secret_access_key", "state_json", "terraform_state"}
+PRIVATE_TEXT = re.compile(r"arn:aws(?:-[a-z]+)?:|://|BEGIN (?:RSA |EC )?PRIVATE KEY|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\b(?:vpc|subnet|sg|eni|i)-[0-9a-f]{8,17}\b")
+
+
+def _bucket_pattern(governance):
+    names = [governance.get(key) for key in ("state_bucket", "evidence_bucket")] if type(governance) is dict else []
+    names = [name for name in names if type(name) is str and name]
+    return re.compile("|".join(r"(?<![a-z0-9.-])" + re.escape(name) + r"(?![a-z0-9-])" for name in names), re.I) if names else None
+
+
+def public_safe(value, governance=None):
     """Defense in depth on the already authenticated sanitized producer reports."""
+    if governance is not None:
+        require(type(governance) is dict and all(
+            type(governance.get(key)) is str and governance[key] for key in ("state_bucket", "evidence_bucket")),
+            "bucket governance")
+    _public_safe(value, _bucket_pattern(governance))
+
+
+def _public_text(text, buckets):
+    text = unicodedata.normalize("NFKC", text)
+    require(len(text) <= 4096 and PRIVATE_TEXT.search(text) is None and ACCOUNT_LIKE.search(text) is None
+            and (buckets is None or buckets.search(text) is None), "private material in public transport")
+
+
+def _public_safe(value, buckets):
     if type(value) is dict:
         for key, child in value.items():
-            require(key.lower() not in {"password", "secret", "token", "access_key_id", "secret_access_key", "state_json", "terraform_state"}, "private field in public transport")
-            public_safe(child)
+            require(key.lower() not in PRIVATE_KEYS, "private field in public transport")
+            _public_text(key, buckets)
+            _public_safe(child, buckets)
     elif type(value) is list:
         for child in value:
-            public_safe(child)
+            _public_safe(child, buckets)
     elif type(value) is str:
-        require(len(value) <= 4096 and not re.search(r"arn:aws(?:-[a-z]+)?:|://|BEGIN (?:RSA |EC )?PRIVATE KEY|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\b(?:vpc|subnet|sg|eni|i)-[0-9a-f]{8,17}\b", value), "private material in public transport")
+        _public_text(value, buckets)
+
+
+def report_key(governance):
+    value = governance.get("report_hmac_key")
+    require(type(value) is str and re.fullmatch(r"[0-9a-f]{64}", value) is not None, "report hmac key")
+    return bytes.fromhex(value)
+
+
+def report_hmac(key, label, value):
+    return hmac.new(key, label.encode() + b"\0" + value, hashlib.sha256).hexdigest()
+
+
+def _account_derived_values(governance):
+    named = [governance.get(name) for name in ("state_bucket", "evidence_bucket", "evidence_kms_key_arn", "state_kms_key_arn")]
+    known = named + list(governance.get("roles", {}).values())
+    for pin in governance.get("session_policy_pins", {}).values():
+        require(type(pin) is dict and {"role_arn", "policy_arn", "document_sha256"} <= set(pin), "session pin fields")
+        known += [pin["role_arn"], pin["policy_arn"], pin["document_sha256"]]
+    plain = [value for value in known if type(value) is str and value]
+    return [governance.get("account_id"), governance["report_hmac_key"]] + plain + [
+        sha(value.encode()) for value in plain]
+
+
+GROUP_SEPARATOR = re.compile(r"(?<=[0-9])[-_ ](?=[0-9])")
+GROUPED_ACCOUNT = re.compile(r"(?<![0-9])%s(?![0-9])" % ACCOUNT_GROUPS)
+GROUPED_WINDOW = re.compile(r"(?<![0-9])(?=%s(?![0-9]))" % ACCOUNT_GROUPS)
+
+
+def _comparable(text):
+    text = GROUPED_ACCOUNT.sub(r"\1\2\3", unicodedata.normalize("NFKC", text).casefold())
+    return GROUP_SEPARATOR.sub("", text)
+
+
+def refuse_account_derived(raw, governance):
+    """Public reports carry no account, no key and no plain hash or ARN of known values."""
+    report_key(governance)
+    folded = unicodedata.normalize("NFKC", raw.decode()).casefold()
+    text = "\n".join([_comparable(folded)] + ["".join(match.groups()) for match in GROUPED_WINDOW.finditer(folded)])
+    require(not any(type(v) is str and v and _comparable(v) in text for v in _account_derived_values(governance)),
+            "account-derived value in public report")
 
 
 def redacted_plan(raw, source_sha, purpose):
@@ -424,7 +876,9 @@ def validate_delta(plan, purpose):
                  "module.runtime_iam.", "module.schedulers.", "module.static_web.", "aws_cloudwatch_log_group.processor")
     phase = ("module.processing.aws_ecs_task_definition.processor[", "module.processing.aws_iam_role_policy.step_functions_ecs[",
              "module.processing.aws_iam_role_policy.canary_verifier_run_task[", "module.processing.aws_dynamodb_table.canary[",
-             "module.processing.aws_s3_bucket", "module.runtime_iam.aws_iam_role.canary_", "module.runtime_iam.aws_iam_role_policy.canary_")
+             "module.processing.aws_s3_bucket", "module.runtime_iam.aws_iam_role.canary_", "module.runtime_iam.aws_iam_role_policy.canary_",
+             "module.runtime_iam.aws_iam_role.promotion_fence_operator[0]",
+             "module.runtime_iam.aws_iam_role_policy.promotion_fence_operator[0]")
     changed = []
     for resource in plan.get("resource_changes", []):
         actions = resource["change"]["actions"]
@@ -441,7 +895,7 @@ def validate_delta(plan, purpose):
             require(address == "aws_acm_certificate.static_web" or address.startswith(bootstrap), "bootstrap scope")
         else:
             require(address.startswith(phase), "Phase A invariant address")
-            require(re.fullmatch(r'module\.processing\.(aws_ecs_task_definition\.processor\["(?:unit|recovery|audit)"\]|aws_iam_role_policy\.(?:step_functions_ecs|canary_verifier_run_task)\[0\]|aws_dynamodb_table\.canary\[0\]|aws_s3_bucket(?:_public_access_block|_ownership_controls|_versioning|_server_side_encryption_configuration|_object_lock_configuration|_lifecycle_configuration|_policy)?\.canary\[0\])|module\.runtime_iam\.aws_iam_role(?:_policy)?\.canary_(?:task|execution|seeder|verifier)\[0\]', address), "exact Phase A address")
+            require(re.fullmatch(r'module\.processing\.(aws_ecs_task_definition\.processor\["(?:unit|recovery|audit)"\]|aws_iam_role_policy\.(?:step_functions_ecs|canary_verifier_run_task)\[0\]|aws_dynamodb_table\.canary\[0\]|aws_s3_bucket(?:_public_access_block|_ownership_controls|_versioning|_server_side_encryption_configuration|_object_lock_configuration|_lifecycle_configuration|_policy)?\.canary\[0\])|module\.runtime_iam\.aws_iam_role(?:_policy)?\.(?:canary_(?:task|execution|seeder|verifier)|promotion_fence_operator)\[0\]', address), "exact Phase A address")
             if "aws_ecs_task_definition" in address:
                 after = resource["change"].get("after", {})
                 require(after.get("skip_destroy") is True and after.get("track_latest") is False, "retained task revisions")
@@ -603,7 +1057,8 @@ def validate_envelope(envelope, files, baseline, now, expected_source, status="p
     for key in set(policy) - {"verdict"}:
         digest(policy[key])
     validate_cost(plan["cost"], purpose=plan["purpose"], stage=baseline["cost_context"],
-                  evidence=baseline["cost_evidence"], manifest=baseline["cost_manifest"], now=now)
+                  evidence=baseline["cost_evidence"], manifest=baseline["cost_manifest"], now=now,
+                  source_manifest_sha256=baseline["source_manifest_sha256"])
     if plan["cost"]["scope"] == "pre-activation":
         creating_unbound = any(item["type"] in {"aws_cloudfront_distribution", "aws_wafv2_web_acl"}
                                and "create" in item["change"]["actions"] for item in loads(files["plan.json"], state=True).get("resource_changes", []))

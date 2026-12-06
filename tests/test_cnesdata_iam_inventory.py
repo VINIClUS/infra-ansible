@@ -17,9 +17,13 @@ ORACLES = json.loads((Path(__file__).parent / "fixtures/cnesdata_iam_policy_orac
 def test_policy_source_fixtures_are_the_recorded_immutable_producer_bytes():
     root = Path(__file__).parent / "fixtures/cnesdata_delivery_sources"
     manifest = json.loads((root / "source-manifest.json").read_text())
-    assert manifest["source_sha"] == "00370142815870a90ea3e7790c7a9465fb3e7aaa"
+    assert manifest["source_sha"] == "28597b30ef8e22d5fcdccba85503b2f2fc85d1bc"
     assert manifest["fixture_only"] is True
     assert {item["path"] for item in manifest["files"]} == {str(path.relative_to(root)) for path in root.rglob("*.tf")}
+    assert len(manifest["files"]) == 34
+    assert {"infra/opentofu/modules/runtime-iam/static-promotion.tf", "infra/opentofu/modules/static-web/main.tf",
+            "infra/opentofu/modules/static-web/variables.tf",
+            "infra/opentofu/modules/static-web/outputs.tf"} <= {item["path"] for item in manifest["files"]}
     for item in manifest["files"]:
         raw = (root / item["path"]).read_bytes()
         assert len(raw) == item["size"]
@@ -51,7 +55,7 @@ def test_all_documents_state_and_real_readback_path_match_fixed_oracles(purpose,
         observed[address].update(name=oracle["name"], role=oracle["role"], policy=json.dumps(oracle["policy"]))
         parameters = {"RoleName": oracle["role"], "PolicyName": oracle["name"]}
         documents[oracle["name"]] = parameters | {"PolicyDocument": copy.deepcopy(oracle["policy"])}
-        reports.append({"service": "iam", "operation": "get_role_policy", "parameters": parameters, "expected_sha256": "0" * 64})
+        reports.append({"service": "iam", "operation": "get_role_policy", "address": address, "parameters": parameters})
     first = next(iter(oracles))
     if mutation == "state":
         observed[first]["policy"] = '{"Statement":[],"Version":"2012-10-17"}'
@@ -62,7 +66,7 @@ def test_all_documents_state_and_real_readback_path_match_fixed_oracles(purpose,
     if mutation == "omitted-api":
         reports.pop()
     aws = SimpleNamespace(call=lambda _service, _operation, **parameters: copy.deepcopy(documents[parameters["PolicyName"]]))
-    args = (aws, {"readbacks": reports}, SimpleNamespace(check=lambda: None), contract.canonical(symbolic_state(observed)), resolver)
+    args = (aws, reports, SimpleNamespace(check=lambda: None), (contract.canonical(symbolic_state(observed)), resolver))
     if mutation:
         with pytest.raises(ValueError):
             runtime._readbacks(*args)

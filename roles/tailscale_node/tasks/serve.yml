@@ -1,0 +1,72 @@
+---
+# tailscale serve keys its configuration by the node's MagicDNS name.
+- name: Derive the node's MagicDNS name
+  ansible.builtin.set_fact:
+    tailscale_node_dns_name: "{{ tailscale_node_status.Self.DNSName | default('') | regex_replace('\\.$', '') }}"
+
+- name: Require an HTTPS certificate for the node's MagicDNS name
+  ansible.builtin.assert:
+    that: tailscale_node_dns_name in (tailscale_node_status.CertDomains | default([], true))
+    fail_msg: >-
+      This node has no certificate domain for {{ tailscale_node_dns_name }}. Enable
+      MagicDNS and HTTPS Certificates on the DNS page of the Tailscale admin
+      console, then rerun.
+
+- name: Derive the served host, port and URL
+  ansible.builtin.set_fact:
+    tailscale_node_serve_hostport: "{{ tailscale_node_dns_name }}:{{ tailscale_node_serve_https_port | int }}"
+    tailscale_node_serve_url: >-
+      https://{{ tailscale_node_dns_name }}{{ ''
+      if tailscale_node_serve_https_port | int == 443 else ':' ~ (tailscale_node_serve_https_port | int) }}
+
+- name: Read the current serve configuration
+  ansible.builtin.command:
+    argv: [tailscale, serve, status, --json]
+  register: tailscale_node_serve_before
+  changed_when: false
+
+- name: Decode the current serve configuration
+  ansible.builtin.set_fact:
+    tailscale_node_serve_config: "{{ (tailscale_node_serve_before.stdout | from_json) or {} }}"
+
+- name: Decide whether the HTTPS proxy is already in place
+  ansible.builtin.set_fact:
+    tailscale_node_serve_in_place: >-
+      {{ (tailscale_node_serve_config.Web[tailscale_node_serve_hostport].Handlers['/'].Proxy | default(''))
+      == tailscale_node_serve_target
+      and (tailscale_node_serve_config.TCP[tailscale_node_serve_https_port | string].HTTPS | default(false)) }}
+
+- name: Serve the loopback backend over HTTPS on the tailnet address
+  ansible.builtin.command:
+    argv:
+      - tailscale
+      - serve
+      - --bg
+      - --yes
+      - --https={{ tailscale_node_serve_https_port | int }}
+      - "{{ tailscale_node_serve_target }}"
+  when: not tailscale_node_serve_in_place | bool
+  changed_when: true
+  # serve can otherwise wait forever on an interactive "enable this feature" prompt.
+  timeout: 120
+
+- name: Read the serve configuration after reconciling
+  ansible.builtin.command:
+    argv: [tailscale, serve, status, --json]
+  register: tailscale_node_serve_after
+  changed_when: false
+
+- name: Decode the serve configuration after reconciling
+  ansible.builtin.set_fact:
+    tailscale_node_serve_config: "{{ (tailscale_node_serve_after.stdout | from_json) or {} }}"
+
+- name: Require the HTTPS proxy to the loopback backend
+  ansible.builtin.assert:
+    that:
+      - >-
+        (tailscale_node_serve_config.Web[tailscale_node_serve_hostport].Handlers['/'].Proxy | default(''))
+        == tailscale_node_serve_target
+      - tailscale_node_serve_config.TCP[tailscale_node_serve_https_port | string].HTTPS | default(false)
+    fail_msg: >-
+      tailscale serve does not proxy {{ tailscale_node_serve_url }} to
+      {{ tailscale_node_serve_target }}.

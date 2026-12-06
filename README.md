@@ -97,3 +97,11 @@ não executa esse lifecycle.
 Samba AD S3: a [PKI manual](docs/samba-ad-s3.md) mantém raiz offline, emissor
 loopback e seis identidades separadas. Defaults permanecem inertes; integração
 com Samba, telemetria e aceite em runtime dependem das etapas posteriores.
+
+## Executor pelo Tailscale
+
+`playbooks/executor.yml` coloca um host do grupo `personal_platform` no tailnet
+(`tailscale_node`) e roda o Executor em loopback (`executor_service`), publicado
+somente pelo `tailscale serve` com HTTPS. É manual, exige `--limit` de um host e
+os roles ficam inertes por padrão. Pré-requisitos, execução e rollback estão em
+[docs/executor-tailscale.md](docs/executor-tailscale.md).
