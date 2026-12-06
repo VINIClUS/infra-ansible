@@ -183,11 +183,12 @@ tokens — do not confuse them:
   node for the same user/role, updating the vault, and revoking the old
   token in the Proxmox UI (Datacenter → Permissions → API Tokens) once a
   provisioning run succeeds with the new one.
-- **`group_vars/proxmox_mcp_service_hosts/vault.yml`** — a distinct
-  token used by the ProxmoxMCP broker service itself (separate Infisical
-  project/identity historically; now just a separate vault file). Same
-  rotation procedure, different token, different consumer
-  (`roles/proxmox_mcp_service`).
+- **ProxmoxMCP's `infra/ansible/inventories/prod/group_vars/proxmox_mcp_service_hosts/vault.yml`**
+  — a distinct token used by the ProxmoxMCP broker service itself. It moved
+  with the role and its inventory to the ProxmoxMCP repository, as a
+  plain-text, uncommitted file. Same rotation procedure, different token,
+  different consumer; redeploy with that repository's
+  `playbooks/proxmox-mcp-service.yml`.
 
 ## Secrets this runbook deliberately does not cover
 

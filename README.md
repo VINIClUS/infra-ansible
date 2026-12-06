@@ -22,6 +22,11 @@ Este repositorio contem codigo Ansible generico para operar a infraestrutura:
 - Nao duplicar logica interna dos repos `esus-pec-bootstrap` e
   `sus-siha-bootstrap`; integra-los por versao, tag ou commit.
 - Tratar `packer-proxmox-templates` como fonte dos templates Proxmox/Packer.
+- Ansible de produto vive no repositorio do produto, com o proprio inventario:
+  Proxmox MCP em `ProxmoxMCP/infra/ansible`, agent-context em
+  `agent-context-infra/ansible` e o servico e o deploy do esusdata no privado
+  `esusdata-infra`. Aqui ficam so as pecas compartilhadas que eles usam (o
+  runner generico, a rota do edge e a criacao do LXC do esusdata).
 
 ## Perfis de runtime, segredos e estado
 
