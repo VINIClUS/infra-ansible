@@ -82,7 +82,7 @@ function Probe-S7($Config) {
     try {
         $spool = (& $Config.python_binary "$Root\telemetry_spool.py" --metrics "$Root\spool" 2>$null) | ConvertFrom-Json -AsHashtable
         if ($LASTEXITCODE -eq 0 -and $now - $spool.heartbeat -ge 0 -and $now - $spool.heartbeat -le 120) { $spoolUp = 1 }
-        foreach ($pair in @(@('bytes','queue_bytes'), @('rejected','queue_rejected_total'), @('discarded','queue_discarded_total'), @('delivered','queue_delivered_total'), @('oldest_age','queue_oldest_age_seconds'))) {
+        foreach ($pair in @(@('bytes','queue_bytes'), @('rejected','queue_rejected_total'), @('delivered','queue_delivered_total'), @('oldest_age','queue_oldest_age_seconds'))) {
             Assert-S7 ($spool[$pair[0]] -ge 0)
             $lines.Add('samba_ad_' + $pair[1] + '{source="spool"} ' + $spool[$pair[0]])
         }

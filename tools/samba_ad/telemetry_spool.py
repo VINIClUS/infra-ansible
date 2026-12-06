@@ -22,7 +22,6 @@ from urllib.parse import urlsplit
 MAX_BODY = 8 * 1024 * 1024
 MAX_QUEUE = 512 * 1024 * 1024
 PATHS = {'/loki/api/v1/push', '/api/v1/write'}
-DISCARD = 'discard'
 
 
 class Queue:
@@ -34,7 +33,7 @@ class Queue:
             connection.execute('PRAGMA journal_mode=WAL')
             connection.execute('CREATE TABLE IF NOT EXISTS batches (id INTEGER PRIMARY KEY, at REAL, path TEXT, headers TEXT, body BLOB)')
             connection.execute('CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value REAL)')
-            for key in ['bytes', 'accepted', 'delivered', 'rejected', 'discarded', 'last_success', 'last_attempt', 'heartbeat']:
+            for key in ['bytes', 'accepted', 'delivered', 'rejected', 'last_success', 'last_attempt', 'heartbeat']:
                 connection.execute('INSERT OR IGNORE INTO state VALUES (?,0)', (key,))
 
     @contextmanager
@@ -76,17 +75,14 @@ class Queue:
         with self.connect() as connection:
             connection.execute("UPDATE state SET value=? WHERE key='heartbeat'", (time.time(),))
 
-    def ack(self, row, discarded=False):
+    def ack(self, row):
         with self.connect() as connection:
             connection.execute('BEGIN IMMEDIATE')
             deleted = connection.execute('DELETE FROM batches WHERE id=?', (row[0],)).rowcount
             if deleted:
                 connection.execute("UPDATE state SET value=value-? WHERE key='bytes'", (len(row[3]),))
-                if discarded:
-                    connection.execute("UPDATE state SET value=value+1 WHERE key='discarded'")
-                else:
-                    connection.execute("UPDATE state SET value=value+1 WHERE key='delivered'")
-                    connection.execute("UPDATE state SET value=? WHERE key='last_success'", (time.time(),))
+                connection.execute("UPDATE state SET value=value+1 WHERE key='delivered'")
+                connection.execute("UPDATE state SET value=? WHERE key='last_success'", (time.time(),))
 
 
 def send(config, row):
@@ -105,8 +101,7 @@ def send(config, row):
     try:
         connection.request('POST', row[1], body=row[3], headers=json.loads(row[2]))
         response = connection.getresponse()
-        # 422 is the gateway's permanent backend rejection; anything else non-2xx retries.
-        return DISCARD if response.status == 422 else 200 <= response.status < 300
+        return 200 <= response.status < 300
     finally: connection.close()
 
 
@@ -121,10 +116,7 @@ def forward(queue, config, stop, sender=send):
             stop.wait(.5); continue
         try:
             queue.attempt()
-            result = sender(config, row)
-            if result == DISCARD:
-                queue.ack(row, discarded=True); delay = 1; continue
-            if not result: raise ValueError('retryable remote failure')
+            if not sender(config, row): raise ValueError('retryable remote failure')
             queue.ack(row); delay = 1
         except Exception:
             stop.wait(delay); delay = min(delay * 2, 30)

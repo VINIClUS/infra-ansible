@@ -301,7 +301,7 @@ try {
                 $restored = [Security.Cryptography.X509Certificates.X509Certificate2]::CreateFromPem([IO.File]::ReadAllText($old.cert_file))
                 try { Readback $c (Digest $restored.RawData) $old.cert_file $old.key_file } finally { $restored.Dispose() }
             } else {
-                Remove-Item -LiteralPath "$Root\active.json"
+                if (Test-Path -LiteralPath "$Root\active.json") { Remove-Item -LiteralPath "$Root\active.json" }
                 Disable-ScheduledTask -TaskPath '\SambaAD\' -TaskName TelemetryForwarder | Out-Null
             }
             Remove-Item -LiteralPath "$Root\transition.json" -ErrorAction SilentlyContinue
