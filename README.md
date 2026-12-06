@@ -100,8 +100,6 @@ com Samba, telemetria e aceite em runtime dependem das etapas posteriores.
 
 ## Executor pelo Tailscale
 
-`playbooks/executor.yml` coloca um host do grupo `personal_platform` no tailnet
-(`tailscale_node`) e roda o Executor em loopback (`executor_service`), publicado
-somente pelo `tailscale serve` com HTTPS. É manual, exige `--limit` de um host e
-os roles ficam inertes por padrão. Pré-requisitos, execução e rollback estão em
-[docs/executor-tailscale.md](docs/executor-tailscale.md).
+O Executor da plataforma pessoal e os roles `tailscale_node` e
+`executor_service` foram movidos para o repositório privado
+`VINIClUS/personal-ansible`.
