@@ -8,8 +8,6 @@ import re
 import sys
 from urllib.parse import urlsplit
 
-import yaml
-
 
 class ContractError(ValueError):
     """An invalid contract, with no input values in the message."""
@@ -193,17 +191,28 @@ def validate_manifest(data):
     return {"resources": len(resources), "secret_refs": len(refs)}
 
 
-class UniqueLoader(yaml.SafeLoader):
-    """Reject duplicate keys so activation cannot be hidden by last-key-wins."""
+def load_manifest(text):
+    """Parse YAML with duplicate-key rejection.
 
+    PyYAML is imported here, not at module level: the S1 guest role execs this
+    file on PVE nodes that only guarantee the standard library, and manifest
+    validation itself needs no YAML. Only the CLI parses YAML.
+    """
+    import yaml
 
-def unique_mapping(loader, node, deep=False):
-    pairs = loader.construct_pairs(node, deep=deep)
-    require(len({key for key, _ in pairs}) == len(pairs), "duplicate YAML key")
-    return dict(pairs)
+    class UniqueLoader(yaml.SafeLoader):
+        """Reject duplicate keys so activation cannot be hidden by last-key-wins."""
 
+    def unique_mapping(loader, node, deep=False):
+        pairs = loader.construct_pairs(node, deep=deep)
+        require(len({key for key, _ in pairs}) == len(pairs), "duplicate YAML key")
+        return dict(pairs)
 
-UniqueLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, unique_mapping)
+    UniqueLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, unique_mapping)
+    try:
+        return yaml.load(text, Loader=UniqueLoader)
+    except yaml.YAMLError as error:
+        raise ContractError("invalid S0 contract: YAML syntax") from error
 
 
 def main(argv=None):
@@ -211,8 +220,8 @@ def main(argv=None):
     parser.add_argument("manifest", type=Path)
     args = parser.parse_args(argv)
     try:
-        result = validate_manifest(yaml.load(args.manifest.read_text(), Loader=UniqueLoader))
-    except (OSError, ValueError, TypeError, KeyError, yaml.YAMLError):
+        result = validate_manifest(load_manifest(args.manifest.read_text()))
+    except (OSError, ValueError, TypeError, KeyError):
         print("invalid S0 contract (input values suppressed)", file=sys.stderr)
         return 2
     print(f"S0 inert contract valid: resources={result['resources']} secret_refs={result['secret_refs']}; no readiness claim")
