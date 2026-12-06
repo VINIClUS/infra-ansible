@@ -36,22 +36,8 @@ sequence. Every run decrypts the inventory's ansible-vault group_vars through
 arguments. A failure after the controller switch invokes the fixed rollback
 playbook before the original failure is returned.
 
-The same role installs a second, narrower boundary for esusdata:
-`/usr/local/sbin/esusdata-deploy` (`tools/deploy/esusdata_deploy.py`). The
-runner may call it with no argument, which deploys the latest published
-esusdata release when it differs from the recorded state, or with one exact
-`vX.Y.Z` tag. The script resolves the release through the public GitHub API,
-accepts only a final release that carries the signed package, takes the same
-deployment lock, requires both `/srv` checkouts to be clean, and runs only
-`playbooks/esusdata-service.yml --limit esusdata-lxc --tags esusdata_service`.
-Its SSH key comes from the inventory vault
-(`infra_ansible_deployer_esusdata_ssh_private_key`) and is installed at
-`/etc/infra-ansible-deploy/esusdata-ssh-key`. The last successful and the last
-failed attempt (release plus both checkout SHAs) are recorded in
-`/var/lib/esusdata-deploy/state.json`: a scheduled run skips an attempt
-identical to either, so a failed release is not retried until the release or
-the infra/inventory checkout changes, and an infra or inventory change
-reapplies the current release. An explicit tag always deploys, and holds the
-releases it replaced (the running one and the last failed one): scheduled runs
-never reinstall a held version, whatever the checkouts, so a rollback lasts
-until a newer release or an explicit tag for the held version.
+The esusdata release boundary (`/usr/local/sbin/esusdata-deploy`), its key,
+its state and its runner moved to the private `esusdata-infra` repository
+(`roles/esusdata_deployer`). It still takes this boundary's lock,
+`/run/infra-ansible/deploy.lock`, so the two never overlap. This role no
+longer installs or removes any esusdata file.

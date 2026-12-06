@@ -2,7 +2,7 @@
 
 This disabled-by-default role manages only the public edge route for LXC 170,
 `esusdata-lxc`, which runs the esusdata (Observatorio APS) service deployed by
-`roles/esusdata_service`. When enabled by private inventory, it accepts only
+the private `esusdata-infra` repository. When enabled by private inventory, it accepts only
 the pinned domain, upstream, Let's Encrypt certificate paths, and Nginx site
 paths. It consumes and validates the private inventory's `esusdata_lxc_*`
 identity contract directly: VMID 170 on `pve-01`, name `esusdata-lxc`,
