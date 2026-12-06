@@ -70,3 +70,24 @@ class Gateway(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class SpoolDiscard(unittest.TestCase):
+    def test_permanent_rejection_is_discarded_counted_and_unblocks_the_queue(self):
+        import threading
+        from tools.samba_ad import telemetry_spool as spool
+        with tempfile.TemporaryDirectory() as root:
+            queue = spool.Queue(Path(root) / 'q')
+            self.assertTrue(queue.put('/api/v1/write', {}, b'old'))
+            self.assertTrue(queue.put('/api/v1/write', {}, b'new'))
+            stop, sent = threading.Event(), []
+            def sender(_config, row):
+                sent.append(row[3])
+                if row[3] == b'new': stop.set()
+                return spool.DISCARD if row[3] == b'old' else True
+            spool.forward(queue, {}, stop, sender)
+            self.assertEqual(sent, [b'old', b'new'])
+            self.assertIsNone(queue.first())
+            with queue.connect() as connection:
+                state = dict(connection.execute('SELECT key,value FROM state'))
+            self.assertEqual((state['discarded'], state['delivered'], state['bytes']), (1, 1, 0))

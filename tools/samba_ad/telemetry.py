@@ -124,6 +124,7 @@ def collect(config, now):
             oldest = connection.execute('SELECT MIN(at) FROM batches').fetchone()[0]
         return dict(healthy=int(fresh(values['heartbeat'], now, 120)), queue_bytes=number(values['bytes']),
                     queue_rejected_total=number(values['rejected']), queue_delivered_total=number(values['delivered']),
+                    queue_discarded_total=number(values.get('discarded', 0)),
                     queue_oldest_age_seconds=now-number(oldest) if oldest is not None else 0)
     lines.append(measure('spool', queue_status, now))
     for profile in config['pki_profiles']:

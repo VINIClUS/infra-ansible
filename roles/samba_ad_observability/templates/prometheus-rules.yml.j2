@@ -41,6 +41,10 @@ groups:
         expr: increase(samba_ad_queue_rejected_total{project="samba-ad"}[5m]) > 0
         labels: {severity: critical, project: samba-ad}
         annotations: {summary: "Local queue rejected data; preserve input logs and reconcile receipts"}
+      - alert: SambaADQueueDiscarded
+        expr: increase(samba_ad_queue_discarded_total{project="samba-ad"}[5m]) > 0
+        labels: {severity: critical, project: samba-ad}
+        annotations: {summary: "Backend permanently rejected queued data (too old or malformed); reconcile receipts"}
       - alert: SambaADTransportDropped
         expr: >-
           sum by (node) (increase(loki_write_dropped_entries_total{project="samba-ad"}[5m])) > 0

@@ -417,8 +417,15 @@ class LocalOps:
             # TLS 1.3 exposes the authenticated server CertificateVerify before the
             # server rejects the absent client certificate. No HTTP request is sent.
             context.minimum_version = ssl.TLSVersion.TLSv1_3
-        with socket.create_connection((r["target"]["address"], r["adapter"]["port"]), timeout=5) as raw:
-            with context.wrap_socket(raw, server_hostname=r["target"]["fqdn"]) as peer:
+        # A Type=simple restart returns before the gateway binds; allow it to come up.
+        deadline = time.monotonic() + (30 if r['adapter']['kind'] == 'observability_gateway' else 0)
+        while True:
+            try:
+                raw = socket.create_connection((r["target"]["address"], r["adapter"]["port"]), timeout=5)
+            except (ConnectionRefusedError, socket.timeout):
+                if time.monotonic() >= deadline: raise
+                time.sleep(1); continue
+            with raw, context.wrap_socket(raw, server_hostname=r["target"]["fqdn"]) as peer:
                 return hashlib.sha256(peer.getpeercert(binary_form=True)).hexdigest()
 
     def stop(self, r):

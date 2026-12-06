@@ -75,8 +75,12 @@ class Handler(BaseHTTPRequestHandler):
             upstream = http.client.HTTPConnection('127.0.0.1', PORTS[service], timeout=20)
             upstream.request('POST', path, body=body, headers=headers)
             response = upstream.getresponse()
-            # ACK only after backend commits. All backend rejections stay retryable.
+            # ACK only after backend commits. A backend 400/413/422 is permanent
+            # (out-of-bounds, too old, malformed) and becomes 422 so the spool can
+            # discard and count it instead of wedging. Everything else stays retryable.
             success = 200 <= response.status < 300
+            if response.status in (400, 413, 422):
+                self.reply(422); return
             if success:
                 fingerprint = hashlib.sha256(self.connection.getpeercert(binary_form=True)).hexdigest()
                 with self.server.observed_lock:
@@ -92,7 +96,8 @@ class Handler(BaseHTTPRequestHandler):
 
 class Server(ThreadingHTTPServer):
     daemon_threads = True
-    allow_reuse_address = False
+    # SO_REUSEADDR lets a restart rebind 443 past TIME_WAIT; SO_REUSEPORT stays off.
+    allow_reuse_address = True
 
     def __init__(self, address, context, allowed):
         super().__init__(address, Handler)
