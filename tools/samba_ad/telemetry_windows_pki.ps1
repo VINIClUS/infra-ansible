@@ -276,8 +276,9 @@ try {
     } finally { $client.Dispose(); $handler.Dispose(); $token = $null }
     $info = Verify-Leaf $c "$candidate\cert.pem" $key $oldSPKI
     Atomic "$Root\transition.json" (@{expires=([DateTimeOffset]::UtcNow.ToUnixTimeSeconds()+240)} | ConvertTo-Json -Compress)
-    Atomic $active (@{cert_file="$candidate\fullchain.pem"; key_file="$candidate\key.pem"; ca_file=$c.root_file} | ConvertTo-Json -Compress)
+    # From the lease on, rollback owns cleanup, so a failed active write cannot strand transition.json.
     $published = $true
+    Atomic $active (@{cert_file="$candidate\fullchain.pem"; key_file="$candidate\key.pem"; ca_file=$c.root_file} | ConvertTo-Json -Compress)
     foreach ($task in @('TelemetryProbe', 'TelemetryTransport', 'TelemetryForwarder')) {
         Enable-ScheduledTask -TaskPath '\SambaAD\' -TaskName $task | Out-Null
         if ($task -eq 'TelemetryForwarder') { Stop-ScheduledTask -TaskPath '\SambaAD\' -TaskName $task }
