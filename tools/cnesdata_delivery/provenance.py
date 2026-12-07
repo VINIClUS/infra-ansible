@@ -284,6 +284,29 @@ def producer_sha(run, role):
     return value
 
 
+BLOB_ATTEMPTS = 4
+BLOB_BACKOFF_SECONDS = (2, 4, 8)
+BLOB_TRANSIENT_STATUS = frozenset({404, 408, 429, 500, 502, 503, 504})
+
+
+class _TransientDownload(Exception):
+    """Transient failure of the redirected artifact blob GET; the API read is re-issued for a fresh redirect."""
+    def __init__(self, error):
+        super().__init__("transient artifact download")
+        self.error = error
+
+
+def _blob(target):
+    try:
+        return urllib.request.urlopen(target, timeout=20)  # no Authorization
+    except urllib.error.HTTPError as error:
+        if error.code in BLOB_TRANSIENT_STATUS:
+            raise _TransientDownload(error) from error
+        raise
+    except (urllib.error.URLError, TimeoutError, ConnectionError) as error:
+        raise _TransientDownload(error) from error
+
+
 def _refuse_rate_limited(error):
     """A 403/429 that carries rate-limit headers or retry-after is github=rate_limited: logged once, never retried."""
     headers = error.headers
@@ -313,7 +336,13 @@ class GitHub:
 
     def read(self, path, *, raw=False, maximum=192 * 1024**2):
         from tools.cnesdata_delivery.aws_boundary import bounded
-        return bounded(lambda: self._read(path, raw=raw, maximum=maximum))
+        for attempt in range(BLOB_ATTEMPTS):
+            try:
+                return bounded(lambda: self._read(path, raw=raw, maximum=maximum))
+            except _TransientDownload as failure:
+                if attempt + 1 == BLOB_ATTEMPTS:
+                    raise failure.error from None
+                time.sleep(BLOB_BACKOFF_SECONDS[attempt])
 
     def read_conditional(self, path, *, maximum=192 * 1024**2):
         """Poll read: sends the last etag and reuses the cached full body on 304; never treats 304 as empty."""
@@ -362,7 +391,7 @@ class GitHub:
             host = urlparse(target)
             require(host.scheme == "https" and host.hostname and
                     (host.hostname.endswith(".blob.core.windows.net") or host.hostname.endswith(".actions.githubusercontent.com")), "artifact redirect host")
-            response = urllib.request.urlopen(target, timeout=20)  # no Authorization
+            response = _blob(target)
         with response:
             self._record_rate(response.headers)
             self._check_time(response.headers, start)
