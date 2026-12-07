@@ -49,11 +49,18 @@ Os roles genéricos de base Linux e Proxmox estão sendo publicados na collectio
 ansible-galaxy collection install -r requirements.yml -p .ansible/collections
 ```
 
-O `ansible.cfg` procura primeiro em `.ansible/collections` (ignorado pelo git).
-No controller, o deploy instala exatamente a tag fixada nesse caminho antes do
-primeiro playbook (ver `roles/infra_ansible_deployer/README.md`). Para subir de
-versão, publique a tag no `infra-ansible-core` e mude só o `version` no
-`requirements.yml`.
+O `requirements.yml` é um lock exato: toda collection, inclusive as dependências
+transitivas, tem versão `X.Y.Z`, e o núcleo vem só pela URL git na tag fixada. O
+`ansible.cfg` procura collections só em `.ansible/collections` (ignorado pelo
+git), com `collections_scan_sys_path = False`. Assim nenhuma cópia instalada em
+`~/.ansible` ou no sistema muda o resultado. A CI e o deploy do controller
+exigem que o conjunto instalado seja igual ao lock.
+
+No controller, o deploy instala o lock inteiro num diretório novo, confere o
+conjunto e só então troca o `.ansible/collections` (ver
+`roles/infra_ansible_deployer/README.md`). Para subir uma versão, publique a tag
+no `infra-ansible-core` ou escolha a versão na Galaxy e mude só o `version` no
+`requirements.yml`, junto com as transitivas novas, se houver.
 
 ## Validacao
 

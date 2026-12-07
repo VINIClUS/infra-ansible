@@ -1,3 +1,4 @@
+import configparser
 import json
 import os
 import re
@@ -498,11 +499,21 @@ def test_role_installs_only_the_narrow_root_boundary():
 CORE_REQUIREMENTS = """---
 collections:
   - name: ansible.posix
+    version: 2.2.2
+  - name: community.docker
+    version: 5.4.1
+  - name: community.library_inventory_filtering_v1
+    version: 1.1.5
   - name: https://github.com/VINIClUS/infra-ansible-core.git
     type: git
     version: 1.0.0
 """
 CORE_COMMIT = "c" * 40
+PINS = {
+    "ansible.posix": "2.2.2",
+    "community.docker": "5.4.1",
+    "community.library_inventory_filtering_v1": "1.1.5",
+}
 
 
 def write_requirements(tmp_path, text):
@@ -511,12 +522,21 @@ def write_requirements(tmp_path, text):
     return str(path)
 
 
-def test_core_pin_is_read_only_from_the_fixed_url_entry(tmp_path):
-    assert deploy.read_core_pin(write_requirements(tmp_path, CORE_REQUIREMENTS)) == "1.0.0"
+def test_requirements_yield_the_core_tag_and_exact_galaxy_pins(tmp_path):
+    assert deploy.read_requirements(write_requirements(tmp_path, CORE_REQUIREMENTS)) == (
+        "1.0.0",
+        PINS,
+    )
 
 
-def test_repository_requirements_pin_one_exact_core_tag():
-    assert deploy.CORE_VERSION_RE.fullmatch(deploy.read_core_pin(str(ROOT / "requirements.yml")))
+def test_repository_requirements_are_an_exact_lock():
+    version, pins = deploy.read_requirements(str(ROOT / "requirements.yml"))
+
+    assert deploy.CORE_VERSION_RE.fullmatch(version)
+    assert pins
+    # community.docker needs its filtering helper; the lock must close over it.
+    if "community.docker" in pins:
+        assert "community.library_inventory_filtering_v1" in pins
 
 
 CORE_ENTRY = "    type: git\n    version: 1.0.0\n"
@@ -525,24 +545,47 @@ CORE_ENTRY = "    type: git\n    version: 1.0.0\n"
 @pytest.mark.parametrize(
     ("text", "message"),
     [
-        ("---\ncollections:\n  - name: ansible.posix\n", "exactly once"),
+        ("---\ncollections:\n  - name: ansible.posix\n    version: 2.2.2\n", "exactly once"),
         (CORE_REQUIREMENTS + "  - name: https://github.com/VINIClUS/infra-ansible-core.git\n" + CORE_ENTRY,
          "exactly once"),
         (CORE_REQUIREMENTS.replace(deploy.CORE_REPO_URL, "https://github.com/someone/infra-ansible-core.git"),
-         "exactly once"),
+         "exactly name: <namespace.collection>"),
         (CORE_REQUIREMENTS.replace(CORE_ENTRY, CORE_ENTRY + "    source: https://evil.invalid/core.git\n"),
-         "exactly name"),
-        (CORE_REQUIREMENTS.replace("type: git", "type: galaxy"), "exactly name"),
+         "exactly name, type: git"),
+        (CORE_REQUIREMENTS.replace("type: git", "type: galaxy"), "exactly name, type: git"),
         (CORE_REQUIREMENTS.replace("version: 1.0.0", "version: v1.0.0"), "X.Y.Z"),
         (CORE_REQUIREMENTS.replace("version: 1.0.0", "version: main"), "X.Y.Z"),
         (CORE_REQUIREMENTS.replace("version: 1.0.0", "version: " + CORE_COMMIT), "X.Y.Z"),
         (CORE_REQUIREMENTS.replace("version: 1.0.0", "version: 1.0"), "X.Y.Z"),
-        ("---\nroles: []\n", "no collections list"),
+        ("---\nroles: []\n", "only a collections list"),
+        ("---\ncollections: []\nroles: []\n", "only a collections list"),
+        ("---\ncollections: ansible.posix\n", "no collections list"),
+        ("---\ncollections:\n  - ansible.posix\n", "must be a mapping"),
     ],
 )
 def test_core_pin_rejects_ambiguous_or_movable_references(tmp_path, text, message):
     with pytest.raises(ValueError, match=message):
-        deploy.read_core_pin(write_requirements(tmp_path, text))
+        deploy.read_requirements(write_requirements(tmp_path, text))
+
+
+@pytest.mark.parametrize(
+    ("entry", "message"),
+    [
+        ("  - name: community.general\n", "exact X.Y.Z"),
+        ("  - name: community.general\n    version: '>=1.0.0'\n", "exact X.Y.Z"),
+        ("  - name: community.general\n    version: '*'\n", "exact X.Y.Z"),
+        ("  - name: community.general\n    version: 1.0.0\n    source: https://evil.invalid\n",
+         "exactly name: <namespace.collection>"),
+        ("  - name: community.general\n    version: 1.0.0\n    type: url\n",
+         "exactly name: <namespace.collection>"),
+        ("  - name: ./local/collection\n    version: 1.0.0\n", "exactly name: <namespace.collection>"),
+        ("  - name: ansible.posix\n    version: 2.2.1\n", "more than once"),
+        ("  - name: viniclus.infra_core\n    version: 1.0.0\n", "more than once"),
+    ],
+)
+def test_galaxy_pins_must_be_exact_and_unique(tmp_path, entry, message):
+    with pytest.raises(ValueError, match=message):
+        deploy.read_requirements(write_requirements(tmp_path, CORE_REQUIREMENTS + entry))
 
 
 def ls_remote_run(stdout, calls):
@@ -606,53 +649,136 @@ def test_moved_core_tag_is_refused_and_the_record_kept(tmp_path):
     assert record.read_text() == before
 
 
-def galaxy_run(tmp_path, calls, info):
+def write_manifest(root, fqcn, version):
+    namespace, name = fqcn.split(".")
+    manifest = Path(root, "ansible_collections", namespace, name, "MANIFEST.json")
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    info = {"namespace": namespace, "name": name, "version": version}
+    manifest.write_text(json.dumps({"collection_info": info}), encoding="utf-8")
+
+
+def galaxy_run(calls, installed):
+    """Fake ansible-galaxy that installs ``installed`` into --collections-path."""
+
     def fake_run(command, **kwargs):
-        calls.append((command, kwargs))
-        manifest = tmp_path / "ansible_collections/viniclus/infra_core/MANIFEST.json"
-        manifest.parent.mkdir(parents=True, exist_ok=True)
-        manifest.write_text(json.dumps({"collection_info": info}), encoding="utf-8")
+        target = command[command.index("--collections-path") + 1]
+        requirements = command[command.index("--requirements-file") + 1]
+        calls.append((command, kwargs, yaml.safe_load(Path(requirements).read_text())))
+        for fqcn, version in installed.items():
+            write_manifest(target, fqcn, version)
         return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
 
     return fake_run
 
 
-def test_core_is_installed_from_the_resolved_commit_without_dependencies(tmp_path):
-    calls = []
-    info = {"namespace": "viniclus", "name": "infra_core", "version": "1.0.0"}
+EXPECTED = {**PINS, "viniclus.infra_core": "1.0.0"}
 
-    deploy.install_core_collection(
-        "1.0.0", CORE_COMMIT, galaxy_run(tmp_path, calls, info), {}, collections_path=str(tmp_path)
+
+def test_collections_install_into_isolated_staging_then_swap(tmp_path):
+    destination = tmp_path / ".ansible" / "collections"
+    write_manifest(destination, "ansible.posix", "2.2.1")
+    calls = []
+
+    changed = deploy.install_collections(
+        "1.0.0", CORE_COMMIT, PINS, galaxy_run(calls, EXPECTED), {},
+        collections_path=str(destination),
     )
 
-    command, kwargs = calls[0]
-    assert command == [
-        "ansible-galaxy", "collection", "install", "--no-deps", "--force",
-        "--collections-path", str(tmp_path), f"git+{deploy.CORE_REPO_URL},{CORE_COMMIT}",
-    ]
+    assert changed
+    command, kwargs, requirements = calls[0]
+    staging = command[command.index("--collections-path") + 1]
+    assert command[:3] == ["ansible-galaxy", "collection", "install"]
+    assert "--no-deps" not in command and "--force" not in command
+    assert Path(staging).parent.parent == destination.parent
     assert kwargs["cwd"] == deploy.PUBLIC_REPO_ROOT
-    assert set(kwargs["env"]) == {"HOME", "LANG", "PATH"}
+    assert kwargs["env"]["ANSIBLE_COLLECTIONS_PATH"] == staging
+    assert kwargs["env"]["ANSIBLE_COLLECTIONS_SCAN_SYS_PATH"] == "False"
+    assert set(kwargs["env"]) == {
+        "HOME", "LANG", "PATH", "ANSIBLE_COLLECTIONS_PATH", "ANSIBLE_COLLECTIONS_SCAN_SYS_PATH",
+    }
+    assert requirements["collections"] == [
+        *({"name": name, "version": version} for name, version in PINS.items()),
+        {"name": deploy.CORE_REPO_URL, "type": "git", "version": CORE_COMMIT},
+    ]
+    assert deploy._installed_collections(destination) == EXPECTED
+    assert sorted(path.name for path in destination.parent.iterdir()) == ["collections"]
+
+
+def test_matching_installed_lock_skips_the_network(tmp_path):
+    destination = tmp_path / "collections"
+    deploy.install_collections(
+        "1.0.0", CORE_COMMIT, PINS, galaxy_run([], EXPECTED), {}, collections_path=str(destination)
+    )
+    calls = []
+
+    assert not deploy.install_collections(
+        "1.0.0", CORE_COMMIT, PINS, galaxy_run(calls, EXPECTED), {}, collections_path=str(destination)
+    )
+    assert calls == []
+
+    assert deploy.install_collections(
+        "1.0.0", "d" * 40, PINS, galaxy_run(calls, EXPECTED), {}, collections_path=str(destination)
+    )
+    assert len(calls) == 1
 
 
 @pytest.mark.parametrize(
-    "info",
+    "installed",
     [
-        {"namespace": "viniclus", "name": "infra_core", "version": "1.0.1"},
-        {"namespace": "other", "name": "infra_core", "version": "1.0.0"},
-        {"namespace": "viniclus", "name": "other", "version": "1.0.0"},
+        {**EXPECTED, "viniclus.infra_core": "1.0.1"},
+        {**EXPECTED, "community.docker": "5.4.0"},
+        {key: value for key, value in EXPECTED.items() if key != "community.library_inventory_filtering_v1"},
+        {**EXPECTED, "community.general": "12.0.0"},
     ],
 )
-def test_installed_core_must_declare_the_pinned_version(tmp_path, info):
-    with pytest.raises(ValueError, match="does not match the pinned 1.0.0"):
-        deploy.install_core_collection(
-            "1.0.0", CORE_COMMIT, galaxy_run(tmp_path, [], info), {}, collections_path=str(tmp_path)
+def test_installed_set_must_equal_the_lock_and_keeps_the_old_set(tmp_path, installed):
+    destination = tmp_path / "collections"
+    write_manifest(destination, "ansible.posix", "2.2.1")
+
+    with pytest.raises(ValueError, match="do not match the pinned"):
+        deploy.install_collections(
+            "1.0.0", CORE_COMMIT, PINS, galaxy_run([], installed), {}, collections_path=str(destination)
+        )
+
+    assert deploy._installed_collections(destination) == {"ansible.posix": "2.2.1"}
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["collections"]
+
+
+def test_failed_galaxy_install_leaves_the_old_set(tmp_path):
+    destination = tmp_path / "collections"
+    write_manifest(destination, "ansible.posix", "2.2.1")
+
+    def failing(command, **_kwargs):
+        raise subprocess.CalledProcessError(1, command)
+
+    with pytest.raises(subprocess.CalledProcessError):
+        deploy.install_collections(
+            "1.0.0", CORE_COMMIT, PINS, failing, {}, collections_path=str(destination)
+        )
+
+    assert deploy._installed_collections(destination) == {"ansible.posix": "2.2.1"}
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["collections"]
+
+
+def test_core_commit_must_be_a_full_sha(tmp_path):
+    with pytest.raises(ValueError, match="40 lowercase hex"):
+        deploy.install_collections(
+            "1.0.0", "main", PINS, galaxy_run([], EXPECTED), {}, collections_path=str(tmp_path)
         )
 
 
-def test_core_install_lives_in_the_ignored_checkout_directory():
-    assert deploy.CORE_COLLECTIONS_PATH == deploy.PUBLIC_REPO_ROOT + "/.ansible/collections"
+def test_collections_live_in_the_ignored_checkout_directory():
+    assert deploy.COLLECTIONS_PATH == deploy.PUBLIC_REPO_ROOT + "/.ansible/collections"
     assert deploy.REQUIREMENTS_PATH == deploy.PUBLIC_REPO_ROOT + "/requirements.yml"
     assert ".ansible/" in read(".gitignore").splitlines()
+
+
+def test_ansible_cfg_resolves_only_the_repo_local_lock():
+    config = configparser.ConfigParser()
+    config.read_string(read("ansible.cfg"))
+
+    assert config["defaults"]["collections_path"] == ".ansible/collections"
+    assert config["defaults"]["collections_scan_sys_path"] == "False"
 
 
 def test_deploy_script_fixes_no_per_release_core_data():
@@ -679,7 +805,7 @@ def deploy_flow(monkeypatch, events, core_error=None):
     monkeypatch.setattr(
         deploy, "prepare_private_inventory", lambda *_a, **_k: events.append("inventory") or INVENTORY_SHA
     )
-    monkeypatch.setattr(deploy, "prepare_core_collection", core)
+    monkeypatch.setattr(deploy, "prepare_collections", core)
     monkeypatch.setattr(deploy, "record_inventory_state", lambda *_a, **_k: events.append("record"))
     monkeypatch.setattr(deploy, "execute_fixed_sequence", lambda *_a, **_k: events.append("playbooks"))
 

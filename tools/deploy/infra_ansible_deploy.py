@@ -8,6 +8,7 @@ import fcntl
 import json
 import os
 import re
+import shutil
 import ssl
 import stat
 import subprocess
@@ -49,7 +50,9 @@ CORE_NAMESPACE = "viniclus"
 CORE_NAME = "infra_core"
 CORE_VERSION_RE = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
 REQUIREMENTS_PATH = "/srv/infra-ansible/requirements.yml"
-CORE_COLLECTIONS_PATH = "/srv/infra-ansible/.ansible/collections"
+COLLECTIONS_PATH = "/srv/infra-ansible/.ansible/collections"
+COLLECTION_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_]*\.[a-z0-9][a-z0-9_]*$")
+COLLECTIONS_LOCK_RECORD = ".infra-ansible-lock.json"
 CORE_TAGS_PATH = "/var/lib/infra-ansible-deploy/core-tags.json"
 
 
@@ -309,27 +312,48 @@ def prepare_private_inventory(
     return inventory_sha
 
 
-def read_core_pin(path: str = REQUIREMENTS_PATH) -> str:
-    """Return the core version pinned by the checked-out requirements.yml."""
+def read_requirements(path: str = REQUIREMENTS_PATH) -> tuple[str, dict[str, str]]:
+    """Return the core tag and the exact Galaxy pins of the checked-out requirements.yml.
+
+    Every entry must be exact: either ``{name: <namespace.collection>, version: X.Y.Z}``
+    or the core git entry ``{name: CORE_REPO_URL, type: git, version: X.Y.Z}``.
+    """
 
     document = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
-    collections = document.get("collections") if isinstance(document, dict) else None
+    if not isinstance(document, dict) or set(document) != {"collections"}:
+        raise ValueError("requirements.yml must hold only a collections list")
+    collections = document["collections"]
     if not isinstance(collections, list):
         raise ValueError("requirements.yml has no collections list")
-    pins = [
-        entry
-        for entry in collections
-        if isinstance(entry, dict) and entry.get("name") == CORE_REPO_URL
-    ]
-    if len(pins) != 1:
+    core_versions: list[str] = []
+    pins: dict[str, str] = {}
+    for entry in collections:
+        if not isinstance(entry, dict):
+            raise ValueError("every requirements.yml entry must be a mapping")
+        name, version = entry.get("name"), entry.get("version")
+        if not isinstance(version, str) or not CORE_VERSION_RE.fullmatch(version):
+            raise ValueError(f"{name}: version must be an exact X.Y.Z")
+        if name == CORE_REPO_URL:
+            if set(entry) != {"name", "type", "version"} or entry["type"] != "git":
+                raise ValueError(
+                    "core collection pin must be exactly name, type: git and version"
+                )
+            core_versions.append(version)
+            continue
+        if (
+            set(entry) != {"name", "version"}
+            or not isinstance(name, str)
+            or not COLLECTION_NAME_RE.fullmatch(name)
+        ):
+            raise ValueError(
+                f"{name}: entry must be exactly name: <namespace.collection> and version"
+            )
+        if name in pins or name == f"{CORE_NAMESPACE}.{CORE_NAME}":
+            raise ValueError(f"{name} is pinned more than once")
+        pins[name] = version
+    if len(core_versions) != 1:
         raise ValueError("requirements.yml must pin the core collection exactly once")
-    pin = pins[0]
-    if set(pin) != {"name", "type", "version"} or pin["type"] != "git":
-        raise ValueError("core collection pin must be exactly name, type: git and version")
-    version = pin["version"]
-    if not isinstance(version, str) or not CORE_VERSION_RE.fullmatch(version):
-        raise ValueError("core collection version must be an exact X.Y.Z tag")
-    return version
+    return core_versions[0], pins
 
 
 def resolve_core_tag(
@@ -378,62 +402,122 @@ def pin_core_tag(version: str, commit: str, path: str = CORE_TAGS_PATH) -> None:
     _write_private_json(path, {**seen, version: commit})
 
 
-def install_core_collection(
-    version: str,
-    commit: str,
+def _installed_collections(collections_path: str | Path) -> dict[str, str]:
+    installed: dict[str, str] = {}
+    for manifest in sorted(Path(collections_path).glob("ansible_collections/*/*/MANIFEST.json")):
+        info = json.loads(manifest.read_text(encoding="utf-8")).get("collection_info")
+        if not isinstance(info, dict):
+            raise ValueError(f"{manifest} has no collection_info")
+        installed[f"{info.get('namespace')}.{info.get('name')}"] = info.get("version")
+    return installed
+
+
+def _installed_lock_matches(collections_path: str, record: Mapping[str, object]) -> bool:
+    try:
+        recorded = json.loads(
+            Path(collections_path, COLLECTIONS_LOCK_RECORD).read_text(encoding="utf-8")
+        )
+    except (FileNotFoundError, NotADirectoryError, ValueError):
+        return False
+    return recorded == record and _installed_collections(collections_path) == record["collections"]
+
+
+def install_collections(
+    core_version: str,
+    core_commit: str,
+    pins: Mapping[str, str],
     run: Callable[..., subprocess.CompletedProcess[str]],
     base_env: Mapping[str, str],
     *,
-    collections_path: str = CORE_COLLECTIONS_PATH,
-) -> None:
-    """Install exactly the resolved commit and check what it declares."""
+    collections_path: str = COLLECTIONS_PATH,
+) -> bool:
+    """Install exactly the pinned set into a fresh directory and swap it in.
 
-    if not SHA_RE.fullmatch(commit):
+    Returns False when the installed set already matches the pins and core commit.
+    """
+
+    if not SHA_RE.fullmatch(core_commit):
         raise ValueError("core commit must be exactly 40 lowercase hex characters")
-    _run_checked(
-        run,
-        [
-            "ansible-galaxy",
-            "collection",
-            "install",
-            "--no-deps",
-            "--force",
-            "--collections-path",
-            collections_path,
-            f"git+{CORE_REPO_URL},{commit}",
-        ],
-        _base_child_env(base_env),
-        cwd=PUBLIC_REPO_ROOT,
-    )
-    manifest = Path(
-        collections_path, "ansible_collections", CORE_NAMESPACE, CORE_NAME, "MANIFEST.json"
-    )
-    info = json.loads(manifest.read_text(encoding="utf-8")).get("collection_info")
-    installed = (
-        (info.get("namespace"), info.get("name"), info.get("version"))
-        if isinstance(info, dict)
-        else None
-    )
-    if installed != (CORE_NAMESPACE, CORE_NAME, version):
-        raise ValueError(
-            f"installed core collection {installed} does not match the pinned {version}"
+    expected = {**pins, f"{CORE_NAMESPACE}.{CORE_NAME}": core_version}
+    record = {"collections": expected, "core_commit": core_commit}
+    if _installed_lock_matches(collections_path, record):
+        return False
+
+    destination = Path(collections_path)
+    destination.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(dir=destination.parent, prefix=".collections-staging-"))
+    retired = None
+    try:
+        requirements = staging / "requirements.yml"
+        requirements.write_text(
+            yaml.safe_dump(
+                {
+                    "collections": [
+                        *({"name": name, "version": version} for name, version in pins.items()),
+                        {"name": CORE_REPO_URL, "type": "git", "version": core_commit},
+                    ]
+                },
+                sort_keys=False,
+            ),
+            encoding="utf-8",
         )
+        collections = staging / "collections"
+        child_env = _base_child_env(base_env)
+        # Only the staging directory: otherwise galaxy skips any pin it finds
+        # already installed elsewhere and the new set comes out incomplete.
+        child_env["ANSIBLE_COLLECTIONS_PATH"] = str(collections)
+        child_env["ANSIBLE_COLLECTIONS_SCAN_SYS_PATH"] = "False"
+        _run_checked(
+            run,
+            [
+                "ansible-galaxy",
+                "collection",
+                "install",
+                "--requirements-file",
+                str(requirements),
+                "--collections-path",
+                str(collections),
+            ],
+            child_env,
+            cwd=PUBLIC_REPO_ROOT,
+        )
+        installed = _installed_collections(collections)
+        if installed != expected:
+            raise ValueError(
+                f"installed collections {installed} do not match the pinned {expected}"
+            )
+        Path(collections, COLLECTIONS_LOCK_RECORD).write_text(
+            json.dumps(record, sort_keys=True) + "\n", encoding="utf-8"
+        )
+        if destination.exists() or destination.is_symlink():
+            retired = destination.parent / f".collections-retired-{staging.name}"
+            os.rename(destination, retired)
+        try:
+            os.rename(collections, destination)
+        except BaseException:
+            if retired is not None:
+                os.rename(retired, destination)
+                retired = None
+            raise
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+        if retired is not None:
+            shutil.rmtree(retired, ignore_errors=True)
+    return True
 
 
-def prepare_core_collection(
+def prepare_collections(
     run: Callable[..., subprocess.CompletedProcess[str]],
     base_env: Mapping[str, str],
     *,
     requirements_path: str = REQUIREMENTS_PATH,
     tags_path: str = CORE_TAGS_PATH,
-    collections_path: str = CORE_COLLECTIONS_PATH,
+    collections_path: str = COLLECTIONS_PATH,
 ) -> str:
-    version = read_core_pin(requirements_path)
+    version, pins = read_requirements(requirements_path)
     commit = resolve_core_tag(version, run, base_env)
     pin_core_tag(version, commit, tags_path)
-    install_core_collection(
-        version, commit, run, base_env, collections_path=collections_path
-    )
+    install_collections(version, commit, pins, run, base_env, collections_path=collections_path)
     return version
 
 
@@ -621,7 +705,7 @@ def deploy_requested_sha(
         inventory_sha = prepare_private_inventory(
             run, environment, vault_password_file=VAULT_PASSWORD_FILE
         )
-        prepare_core_collection(run, environment)
+        prepare_collections(run, environment)
         record_inventory_state(requested_sha, inventory_sha)
 
         def playbook_runner(run_spec: RunSpec) -> None:

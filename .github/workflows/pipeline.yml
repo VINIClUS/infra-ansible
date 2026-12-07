@@ -47,8 +47,20 @@ jobs:
           set -euo pipefail
           python -m pip install --disable-pip-version-check \
             --require-hashes --only-binary=:all: -r tools/ci/requirements-ci.txt
-          ansible-galaxy collection install --requirements-file requirements.yml \
+          ANSIBLE_COLLECTIONS_PATH=.ansible/collections ANSIBLE_COLLECTIONS_SCAN_SYS_PATH=False \
+            ansible-galaxy collection install --requirements-file requirements.yml \
             --collections-path .ansible/collections
+          # Same rule as the controller deploy: the installed set, transitive
+          # dependencies included, must equal the exact lock.
+          python - <<'PY'
+          from tools.deploy import infra_ansible_deploy as deploy
+
+          version, pins = deploy.read_requirements("requirements.yml")
+          expected = {**pins, f"{deploy.CORE_NAMESPACE}.{deploy.CORE_NAME}": version}
+          installed = deploy._installed_collections(".ansible/collections")
+          if installed != expected:
+              raise SystemExit(f"installed {installed} != lock {expected}")
+          PY
 
       - name: Set up the pinned phase-c child Python
         id: phase-c-python
