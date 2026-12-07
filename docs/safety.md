@@ -8,7 +8,7 @@ health data exports.
 
 ## Runtime profile boundary
 
-ansible-vault, MinIO and `infra-ansible-inventory` are contracts of the
+ansible-vault and `infra-ansible-inventory` are contracts of the
 existing municipal/Proxmox profile. The separate personal profile is composed
 in the private `personal-infra-live` repository and uses SSM Parameter Store,
 KMS and IAM Roles Anywhere for secrets and temporary identity, plus S3 for
@@ -18,9 +18,7 @@ artifact or state crosses between these profiles.
 ## Secrets (ansible-vault)
 
 For the municipal/Proxmox profile, `infra-ansible-inventory`'s ansible-vault
-is the primary and only secret source. Infisical, which previously held this
-role, was decommissioned (September 2026); it is no longer reachable and its
-values were migrated. This repository stores only:
+is the primary and only secret source. This repository stores only:
 
 - variable names, in `group_vars/*/vars.yml` (or role-equivalent contract
   files), each pointing at a `{{ vault_* }}` indirection;
@@ -52,26 +50,27 @@ per-secret procedure, including the four secrets with an external
 counterpart (GitHub deploy key, Cloudflare service token, age backup
 identity) that require coordinated rotation on both sides.
 
-## MinIO
+## Controller backups
 
-For the municipal/Proxmox profile, MinIO is the object storage target for
-artifacts, backups, and validation reports. This repository stores only bucket
-names, prefixes, and retention intent. Access keys are read at runtime and must
-never be printed.
+The Semaphore controller keeps its pre-change and daily backups on the
+controller itself. They are encrypted with age to the public recipient and
+stored as `<backup_id>.tar.age` in `/var/backups/semaphore` (`root:root`,
+directory `0700`, files `0600`), keeping the newest
+`semaphore_controller_backup_keep_last` (default 5, at least 2). Retention never
+removes the backup just created or the one named by an armed rollback marker,
+and rollback reads exactly that local file. Redacted deployment evidence is
+kept locally only. The age identity needed to decrypt stays in the inventory
+vault, never on the controller at rest.
 
-Use a distinct MinIO service account and buckets for shared infrastructure and
-for every project. `https://s3.vinisantana.com` is the S3 API endpoint;
-`https://minio.vinisantana.com` and local port `9001` are administrative
-consoles and must not be configured as S3 endpoints.
+The copy outside the host is the Proxmox `vzdump` of the controller LXC on
+`proxmox_backup_storage` with `keep-last=2`; `/var/backups/semaphore` lives
+inside the LXC, so it is included.
 
-MinIO is decommissioned with no return date (as of September 2026; both
-endpoints return HTTP 502). Its access-key pair was migrated to the vault and
-the role configuration was deliberately left active rather than disabled, so
-it resumes working immediately if the service returns. Until then,
-`minio_artifacts` publish steps fail closed — `minio_validate_access: false`
-in both environments keeps this from failing the surrounding playbook, so
-check publish results explicitly rather than assuming a green run means
-artifacts landed.
+## Decommissioned services
+
+Infisical (September 2026) and MinIO (no return date) were decommissioned. No
+role, playbook or variable in this repository may depend on them, and neither
+should be reintroduced.
 
 ## Production
 

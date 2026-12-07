@@ -134,8 +134,6 @@ def test_install_uses_native_pinned_deb_and_immutable_release():
         "python3-venv",
         "python3-pexpect",
         "python3-psycopg",
-        "python3-boto3",
-        "python3-botocore",
     ]
     assert defaults["semaphore_controller_download_url"] == (
         "https://github.com/semaphoreui/semaphore/releases/download/"
@@ -210,8 +208,7 @@ def test_protected_transaction_accepts_only_a_native_multiline_age_identity():
     assert "age_identity is match" in conditions
     assert "AGE-SECRET-KEY-1" in conditions
     assert "age_identity is not search('\\r')" in conditions
-    assert "minio_access_key is not search('[\\r\\n]')" in conditions
-    assert "minio_secret_key is not search('[\\r\\n]')" in conditions
+    assert "minio" not in conditions
     assert "transaction_environment.values()" not in conditions
 
     age_condition = next(
@@ -237,8 +234,7 @@ def test_protected_transaction_accepts_only_a_native_multiline_age_identity():
     assert all(re.fullmatch(age_pattern, value) for value in valid_identities)
     assert not any(re.fullmatch(age_pattern, value) for value in invalid_identities)
     assert validation["ansible.builtin.assert"]["fail_msg"] == (
-        "The public backup recipient, MinIO contract, native age identity, "
-        "and single-line MinIO credentials are required."
+        "The public backup recipient and the native age identity are required."
     )
 
 

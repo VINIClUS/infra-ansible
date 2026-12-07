@@ -1,7 +1,6 @@
 [Unit]
 Description=Encrypted Semaphore PostgreSQL and configuration backup
-After=network-online.target postgresql.service
-Wants=network-online.target
+After=postgresql.service
 Requires=postgresql.service
 
 [Service]
@@ -15,4 +14,4 @@ PrivateTmp=true
 ProtectHome=true
 ProtectSystem=strict
 ReadOnlyPaths={{ semaphore_controller_config_dir }}
-ReadWritePaths={{ semaphore_controller_backup_staging_root }}
+ReadWritePaths={{ semaphore_controller_backup_staging_root }} {{ semaphore_controller_backup_dir }}

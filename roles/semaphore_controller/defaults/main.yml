@@ -43,8 +43,8 @@ semaphore_controller_expected_run_tags:
   - semaphore_controller
 semaphore_controller_target_binary: >-
   {{ semaphore_controller_release_path }}/usr/bin/semaphore
-semaphore_controller_backup_root: >-
-  {{ semaphore_controller_setup_state_dir }}/backups
+semaphore_controller_backup_dir: /var/backups/semaphore
+semaphore_controller_backup_keep_last: 5
 semaphore_controller_backup_staging_root: >-
   {{ semaphore_controller_setup_state_dir }}/backup-staging
 semaphore_controller_deployment_state_path: >-
@@ -54,18 +54,11 @@ semaphore_controller_rollback_marker_path: >-
 semaphore_controller_deployment_evidence_path: >-
   {{ semaphore_controller_setup_state_dir }}/deployment-evidence.json
 semaphore_controller_backup_script_path: /usr/local/sbin/semaphore-backup
-semaphore_controller_backup_credentials_path: >-
+semaphore_controller_backup_prune_script_path: /usr/local/sbin/semaphore-backup-prune
+semaphore_controller_legacy_credentials_path: >-
   {{ semaphore_controller_config_dir }}/backup-credentials.json
-semaphore_controller_backup_prefix: ansible/semaphore-backups
-semaphore_controller_deployment_prefix: ansible/deployments
 semaphore_controller_backup_age_recipient: >-
   {{ ansible_backup_age_recipient | default('') }}
-semaphore_controller_minio_endpoint_url: >-
-  {{ minio_endpoint_url | default('') }}
-semaphore_controller_minio_region: "{{ minio_region | default('us-east-1') }}"
-semaphore_controller_minio_use_path_style: >-
-  {{ minio_use_path_style | default(true) }}
-semaphore_controller_minio_buckets: "{{ minio_buckets | default({}) }}"
 
 semaphore_controller_required_env:
   - SEMAPHORE_DB_PASSWORD
@@ -85,5 +78,3 @@ semaphore_controller_packages:
   - python3-venv
   - python3-pexpect
   - python3-psycopg
-  - python3-boto3
-  - python3-botocore

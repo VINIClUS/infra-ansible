@@ -6,13 +6,25 @@ inventory, secret values, Packer template builds, or domain bootstrap logic.
 ## Repository Boundaries
 
 - `packer-proxmox-templates` builds and validates immutable Proxmox templates.
-- `infra-ansible` validates, clones, configures, and orchestrates infrastructure
-  from those templates.
-- `infra-ansible-inventory` stores private inventory, environment metadata, and
-  encrypted or runtime secret references.
+- `infra-ansible` keeps the Ansible that is specific to this estate: the
+  controller, Semaphore and deployer roles, edge routes, `samba_ad`, the
+  cnesdata delivery, the host half of the personal platform, and
+  `bootstrap_bridge`. It validates, clones, configures, and orchestrates
+  infrastructure from the Packer templates.
+- `infra-ansible-core` (collection `viniclus.infra_core`) owns the generic
+  Linux and Proxmox roles.
+- `ProxmoxMCP` owns the Proxmox MCP roles (`infra/ansible`).
+- `agent-context-infra` owns the agent-context roles (`ansible/`).
+- The private `esusdata-infra` owns the esusdata deploy.
+- The private `personal-ansible` owns the Executor and Tailscale roles.
+- `infra-ansible-inventory` stores private inventory, environment metadata,
+  encrypted or runtime secret references, and the shared municipal topology.
 - `esus-pec-bootstrap` remains the source for e-SUS PEC operational automation.
 - `sus-siha-bootstrap` remains the source for DATASUS/SIHA operational
   automation.
+
+This is the target ownership; some of these extractions are still in review,
+so a role can temporarily remain here until its pull request merges.
 
 ## Shared core collection
 
@@ -33,9 +45,8 @@ swaps it in before running any playbook.
 ## Runtime profiles
 
 The existing integration model below is the municipal/Proxmox profile.
-`infra-ansible-inventory`, its ansible-vault, and MinIO are contracts of that
-profile, not global dependencies of every consumer of this reusable
-repository.
+`infra-ansible-inventory` and its ansible-vault are contracts of that profile,
+not global dependencies of every consumer of this reusable repository.
 
 The separate personal profile is composed by the private
 `personal-infra-live` repository. It uses SSM Parameter Store, KMS and IAM
@@ -49,21 +60,25 @@ Ansible consumes stable contracts from sibling repositories:
 
 - template names, VMIDs, storage pools, and bridges from Packer outputs;
 - bootstrap repository path and pinned ref for e-SUS PEC and SIHA operations;
-- `infra-ansible-inventory` ansible-vault variables for runtime secrets;
-- MinIO buckets for artifacts, backups, and validation evidence.
+- `infra-ansible-inventory` ansible-vault variables for runtime secrets.
+
+Controller backups are local: Semaphore writes age-encrypted backups to
+`/var/backups/semaphore` inside its LXC and the off-host copy is the Proxmox
+`vzdump` of that LXC on `proxmox_backup_storage` (`keep-last=2`).
+
+Infisical and MinIO were decommissioned and must not be reintroduced.
 
 ## Municipal shared infrastructure and project ownership
 
 This section applies to the municipal/Proxmox profile. This repository provides
 reusable automation. The private
 `infra-ansible-inventory` repository owns only shared platform topology:
-Proxmox, edge networking, Cloudflare, MinIO, and operational infrastructure.
+Proxmox, edge networking, Cloudflare, and operational infrastructure.
 Application hosts, variables, and secret paths belong to their project
 repositories.
 
-Each domain uses its own MinIO service account. A project's ansible-vault
-variables must not read the shared infrastructure group's secrets or another
-project's, and projects must not share infrastructure bucket credentials.
+A project's ansible-vault variables must not read the shared infrastructure
+group's secrets or another project's.
 
 ## Municipal runtime secret flow
 

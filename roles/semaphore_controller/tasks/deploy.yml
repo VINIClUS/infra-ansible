@@ -66,7 +66,6 @@
             "schema": 1,
             "state": "HEALTHY",
             "backup_id": {{ semaphore_controller_backup_id | to_json }},
-            "backup_object": {{ semaphore_controller_backup_object_key | to_json }},
             "encrypted_path": {{ semaphore_controller_encrypted_backup_path | to_json }},
             "previous_release": {{ semaphore_controller_preceding_release | to_json }},
             "target_release": {{ semaphore_controller_release_path | to_json }}
@@ -101,18 +100,11 @@
         state: absent
       become: true
 
-- name: Write protected Semaphore timer credentials
-  ansible.builtin.copy:
-    content: >-
-      {{ {'access_key': semaphore_controller_transaction_environment.minio_access_key,
-          'secret_key': semaphore_controller_transaction_environment.minio_secret_key}
-         | to_nice_json }}
-    dest: "{{ semaphore_controller_backup_credentials_path }}"
-    owner: root
-    group: root
-    mode: "0600"
+- name: Remove obsolete Semaphore off-host backup credentials
+  ansible.builtin.file:
+    path: "{{ semaphore_controller_legacy_credentials_path }}"
+    state: absent
   become: true
-  no_log: true
 
 - name: Install Semaphore daily backup script
   ansible.builtin.template:
@@ -194,28 +186,3 @@
     group: root
     mode: "0600"
   become: true
-
-- name: Upload redacted Semaphore deployment evidence
-  amazon.aws.s3_object:
-    endpoint_url: "{{ semaphore_controller_minio_endpoint_url }}"
-    region: "{{ semaphore_controller_minio_region }}"
-    access_key: >-
-      {{ semaphore_controller_transaction_environment.minio_access_key }}
-    secret_key: >-
-      {{ semaphore_controller_transaction_environment.minio_secret_key }}
-    aws_config:
-      s3:
-        addressing_style: >-
-          {{ semaphore_controller_minio_use_path_style |
-             bool | ternary('path', 'auto') }}
-    bucket: "{{ semaphore_controller_minio_buckets.artifacts }}"
-    object: >-
-      {{ semaphore_controller_deployment_prefix ~ '/' ~ inventory_hostname ~
-         '/' ~ semaphore_controller_backup_id ~ '.json' }}
-    src: "{{ semaphore_controller_deployment_evidence_path }}"
-    mode: put
-    overwrite: never
-    encrypt: false
-    permission: []
-  become: true
-  no_log: true

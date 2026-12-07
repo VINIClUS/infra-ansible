@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# Prune local encrypted Semaphore backups beyond the newest keep-last.
+# Never removes backup ids passed as arguments, the id in the armed one-shot
+# rollback marker, or the id recorded in the deployment state. Only files named
+# <backup_id>.tar.age with a well-formed backup id are ever considered.
+set -Eeuo pipefail
+
+umask 077
+backup_dir={{ semaphore_controller_backup_dir | quote }}
+keep_last={{ semaphore_controller_backup_keep_last | int }}
+marker_path={{ semaphore_controller_rollback_marker_path | quote }}
+state_path={{ semaphore_controller_deployment_state_path | quote }}
+id_pattern='^[0-9]{8}T[0-9]{15}Z$'
+
+if ! [[ "${keep_last}" =~ ^[0-9]+$ ]] || (( keep_last < 2 )); then
+  echo "keep_last must be an integer of at least 2" >&2
+  exit 1
+fi
+
+declare -A protected=()
+for backup_id in "$@"; do
+  if ! [[ "${backup_id}" =~ ${id_pattern} ]]; then
+    echo "refusing malformed protected backup id" >&2
+    exit 1
+  fi
+  protected["${backup_id}"]=1
+done
+
+if [[ -f "${marker_path}" ]]; then
+  marker_id="$(head -n 1 -- "${marker_path}" | tr -d '[:space:]')"
+  if [[ "${marker_id}" =~ ${id_pattern} ]]; then
+    protected["${marker_id}"]=1
+  fi
+fi
+
+if [[ -f "${state_path}" ]]; then
+  state_id="$(sed -n -E 's/^[[:space:]]*"backup_id":[[:space:]]*"([^"]*)".*$/\1/p' -- "${state_path}" | head -n 1)"
+  if [[ "${state_id}" =~ ${id_pattern} ]]; then
+    protected["${state_id}"]=1
+  fi
+fi
+
+mapfile -t backup_ids < <(
+  find "${backup_dir}" -maxdepth 1 -type f -name '*.tar.age' -printf '%f\n' |
+    sed -n -E 's/^([0-9]{8}T[0-9]{15}Z)\.tar\.age$/\1/p' |
+    sort -r
+)
+
+kept=0
+for backup_id in "${backup_ids[@]}"; do
+  if (( kept < keep_last )); then
+    kept=$(( kept + 1 ))
+    continue
+  fi
+  if [[ -n "${protected[${backup_id}]:-}" ]]; then
+    continue
+  fi
+  rm -f -- "${backup_dir}/${backup_id}.tar.age"
+done

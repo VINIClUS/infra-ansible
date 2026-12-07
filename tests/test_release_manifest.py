@@ -47,16 +47,16 @@ def test_manifest_rejects_non_lowercase_40_character_sha(tmp_path, invalid_sha):
 
 def test_manifest_does_not_dump_environment_or_secrets(tmp_path, monkeypatch):
     secret = "must-not-appear-in-release-manifest"
-    monkeypatch.setenv("OBJECT_STORAGE_SECRET_KEY", secret)
-    monkeypatch.setenv("INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET", secret)
+    monkeypatch.setenv("EXAMPLE_STORAGE_SECRET_KEY", secret)
+    monkeypatch.setenv("EXAMPLE_VAULT_CLIENT_SECRET", secret)
     target = tmp_path / "release-manifest.json"
 
     build_manifest(VALID_SHA, target)
 
     rendered = target.read_text(encoding="utf-8")
     assert secret not in rendered
-    assert "OBJECT_STORAGE_SECRET_KEY" not in rendered
-    assert "INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET" not in rendered
+    assert "EXAMPLE_STORAGE_SECRET_KEY" not in rendered
+    assert "EXAMPLE_VAULT_CLIENT_SECRET" not in rendered
 
 
 def test_manifest_preserves_existing_file_and_cleans_temporary_on_replace_error(

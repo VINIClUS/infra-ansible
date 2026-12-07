@@ -31,9 +31,11 @@ Este repositorio contem codigo Ansible generico para operar a infraestrutura:
 ## Perfis de runtime, segredos e estado
 
 - No perfil municipal/Proxmox, `infra-ansible-inventory` e o inventario
-  privado; o ansible-vault desse inventario e o vault primario (Infisical foi
-  descomissionado em 2026-09); MinIO recebe artefatos, backups e evidencias
-  (tambem descomissionado, sem previsao de retorno).
+  privado e o ansible-vault desse inventario e o vault primario e unico. Os
+  backups do controller Semaphore ficam cifrados com age no proprio LXC
+  (`/var/backups/semaphore`); a copia fora do host e o `vzdump` do LXC no
+  `proxmox_backup_storage` (`keep-last=2`). Infisical e MinIO foram
+  descomissionados e nao devem ser reintroduzidos.
 - No perfil pessoal, o repositorio privado `personal-infra-live` compoe o
   inventario e fixa as revisoes; SSM Parameter Store, KMS e IAM Roles Anywhere
   fornecem segredos e identidades temporarias, e S3 recebe estado e evidencias.
