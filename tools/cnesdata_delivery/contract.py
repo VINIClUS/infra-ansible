@@ -95,9 +95,26 @@ def _same_json(left, right):
         return False
 
 
+_SFN_REVISION = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
+def _sfn_revision(expected, actual):
+    # The legacy-SDK provider plans revision_id as its prior value; UpdateStateMachine returns a new revision.
+    planned, applied = expected.get("revision_id"), actual.get("revision_id")
+    if (type(planned) is str and type(applied) is str and _SFN_REVISION.fullmatch(applied) is not None
+            and (planned == "" or _SFN_REVISION.fullmatch(planned) is not None)):
+        return dict(expected, revision_id=applied)
+    return expected
+
+
 def _provider_normalized(kind, expected, actual):
-    """The AWS provider applies ECS task definitions with null modes as "" and re-serialized definitions."""
-    if kind != "aws_ecs_task_definition" or type(expected) is not dict or type(actual) is not dict:
+    """The AWS provider applies ECS task definitions with null modes as "" and re-serialized definitions,
+    and records the new revision of an updated Step Functions state machine."""
+    if type(expected) is not dict or type(actual) is not dict:
+        return expected
+    if kind == "aws_sfn_state_machine":
+        return _sfn_revision(expected, actual)
+    if kind != "aws_ecs_task_definition":
         return expected
     resolved = dict(expected)
     for key in ("ipc_mode", "pid_mode"):
