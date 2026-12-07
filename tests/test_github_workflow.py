@@ -117,8 +117,6 @@ def test_validation_runs_the_complete_static_and_container_suite():
         "python3 formal/cnesdata_delivery/check.py",
         "pwsh -NoProfile -File tests/Validate-InfraAnsibleScaffold.ps1",
         "pwsh -NoProfile -File tests/Validate-AnsibleContainer.ps1",
-        "pwsh -NoProfile -File tests/Validate-ProxmoxBackupStorageRole.ps1",
-        "pwsh -NoProfile -File tests/Validate-GitHubRunnerMatrix.ps1",
         "ansible-inventory -i inventories/example/hosts.yml --list",
         "ansible-playbook -i inventories/example/hosts.yml \"${playbook}\" --syntax-check",
         "yamllint .",

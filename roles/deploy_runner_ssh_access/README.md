@@ -22,7 +22,7 @@ keys is left alone. Empty (the default) skips the step. Requires operator SSH ac
 `deploy_runner_ssh_access_pve_ssh_host` with
 `deploy_runner_ssh_access_pve_ssh_key`.
 
-Run against the exact bootstrap host, after `proxmox_lxc_guest` has already
+Run against the exact bootstrap host, after `viniclus.infra_core.proxmox_lxc_guest` has already
 created and started the target (a separate invocation, since
 `proxmox_lxc_guest` asserts it is the only tag in the run):
 

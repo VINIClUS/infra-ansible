@@ -3,4 +3,4 @@
   hosts: linux_guests
   gather_facts: true
   roles:
-    - monitoring_agent
+    - viniclus.infra_core.monitoring_agent

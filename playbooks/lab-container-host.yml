@@ -6,4 +6,4 @@
   hosts: linux_guests
   gather_facts: true
   roles:
-    - container_runtime
+    - viniclus.infra_core.container_runtime

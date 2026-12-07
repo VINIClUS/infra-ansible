@@ -1,7 +1,7 @@
 # samba_ad_guest
 
 Lifecycle manual dedicado ao substrato Samba, independente de
-`proxmox_lxc_guest`. Defaults `samba_ad_guest_enabled: false` e
+`viniclus.infra_core.proxmox_lxc_guest`. Defaults `samba_ad_guest_enabled: false` e
 `samba_ad_guest_apply: false`. Exige um request privado, `--limit` exato do nó
 do template e somente `--tags samba_ad_guest`. Não entra no deploy de main.
 

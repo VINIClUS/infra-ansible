@@ -7,7 +7,7 @@
   gather_facts: false
   serial: 1
   roles:
-    - role: proxmox_lxc_guest
+    - role: viniclus.infra_core.proxmox_lxc_guest
       tags: [proxmox_lxc_guest]
     - role: deploy_runner_ssh_access
       tags: [deploy_runner_ssh_access]

@@ -30,12 +30,12 @@ def test_bootstrap_orchestrates_controller_edge_and_access_as_separate_plays():
     ]
     assert plays[0]["serial"] == 1
     assert role_contract(plays[0]) == [
-        ("common_base", ["common_base"]),
-        ("ssh_hardening", ["ssh_hardening"]),
-        ("github_actions_runner", ["github_actions_runner"]),
+        ("viniclus.infra_core.common_base", ["common_base"]),
+        ("viniclus.infra_core.ssh_hardening", ["ssh_hardening"]),
+        ("viniclus.infra_core.github_actions_runner", ["github_actions_runner"]),
         ("infra_ansible_deployer", ["infra_ansible_deployer"]),
         ("semaphore_controller", ["semaphore_controller"]),
-        ("monitoring_agent", ["monitoring_agent"]),
+        ("viniclus.infra_core.monitoring_agent", ["monitoring_agent"]),
     ]
     assert plays[1]["serial"] == 1
     assert role_contract(plays[1]) == [
@@ -43,7 +43,7 @@ def test_bootstrap_orchestrates_controller_edge_and_access_as_separate_plays():
     ]
     assert plays[2]["connection"] == "local"
     assert role_contract(plays[2]) == [
-        ("cloudflare_access_application", ["cloudflare_access_application"]),
+        ("viniclus.infra_core.cloudflare_access_application", ["cloudflare_access_application"]),
     ]
     assert "proxmox_lxc_guest" not in read(
         "playbooks/bootstrap-ansible-controller.yml"
@@ -58,7 +58,7 @@ def test_deploy_is_one_controller_play_with_only_reconciliation_roles():
     assert plays[0]["serial"] == 1
     assert role_contract(plays[0]) == [
         ("semaphore_controller", ["semaphore_controller"]),
-        ("monitoring_agent", ["monitoring_agent"]),
+        ("viniclus.infra_core.monitoring_agent", ["monitoring_agent"]),
     ]
     playbook = read("playbooks/deploy-ansible-controller.yml")
     assert "proxmox_lxc_guest" not in playbook
@@ -87,7 +87,8 @@ def test_fixed_deploy_tags_match_the_semaphore_role_exact_allowlist():
 
 def test_bootstrap_declares_its_exact_controller_tag_contract():
     controller_play = load_playbook("playbooks/bootstrap-ansible-controller.yml")[0]
-    expected_tags = [role["role"] for role in controller_play["roles"]]
+    # Core roles are addressed by FQCN; their tags keep the short role name.
+    expected_tags = [tag for role in controller_play["roles"] for tag in role["tags"]]
 
     assert controller_play["vars"]["semaphore_controller_expected_run_tags"] == (
         expected_tags
@@ -116,7 +117,7 @@ def test_privileged_edge_and_access_runs_remain_separate():
     assert access[0]["hosts"] == "localhost"
     assert access[0]["connection"] == "local"
     assert role_contract(access[0]) == [
-        ("cloudflare_access_application", ["cloudflare_access_application"]),
+        ("viniclus.infra_core.cloudflare_access_application", ["cloudflare_access_application"]),
     ]
 
 

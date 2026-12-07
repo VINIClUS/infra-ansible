@@ -46,7 +46,13 @@ to equal the lock exactly, and then swaps it into the git-ignored
 commit already match, the install is skipped. The installed boundary is a copy:
 after changing `tools/deploy/infra_ansible_deploy.py`, rerun this role
 (`--tags infra_ansible_deployer`) before relying on the change, and never fix
-per-release data (versions, role lists) in that script. Every run decrypts the inventory's ansible-vault group_vars through
+per-release data (versions, role lists) in that script.
+
+Playbooks here call core roles by FQCN, and Ansible resolves every role listed in
+a play at load time, even when `--tags` filters it out. Any operator run,
+including the `--tags infra_ansible_deployer` refresh, therefore needs the pinned
+core installed first:
+`ansible-galaxy collection install -r requirements.yml -p .ansible/collections`. Every run decrypts the inventory's ansible-vault group_vars through
 `--vault-password-file`; secret values never appear as command-line
 arguments. A failure after the controller switch invokes the fixed rollback
 playbook before the original failure is returned.

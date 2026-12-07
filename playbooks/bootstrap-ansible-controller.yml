@@ -12,17 +12,17 @@
       - semaphore_controller
       - monitoring_agent
   roles:
-    - role: common_base
+    - role: viniclus.infra_core.common_base
       tags: [common_base]
-    - role: ssh_hardening
+    - role: viniclus.infra_core.ssh_hardening
       tags: [ssh_hardening]
-    - role: github_actions_runner
+    - role: viniclus.infra_core.github_actions_runner
       tags: [github_actions_runner]
     - role: infra_ansible_deployer
       tags: [infra_ansible_deployer]
     - role: semaphore_controller
       tags: [semaphore_controller]
-    - role: monitoring_agent
+    - role: viniclus.infra_core.monitoring_agent
       tags: [monitoring_agent]
 
 - name: Bootstrap the Ansible controller edge route
@@ -38,5 +38,5 @@
   connection: local
   gather_facts: false
   roles:
-    - role: cloudflare_access_application
+    - role: viniclus.infra_core.cloudflare_access_application
       tags: [cloudflare_access_application]

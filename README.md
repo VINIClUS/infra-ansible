@@ -46,15 +46,19 @@ Este repositorio contem codigo Ansible generico para operar a infraestrutura:
 
 ## Núcleo compartilhado
 
-Os roles genéricos de base Linux e Proxmox estão sendo publicados na collection
-`viniclus.infra_core`, no repositório
-[`infra-ansible-core`](https://github.com/VINIClUS/infra-ansible-core), com tags
-`X.Y.Z`. Este repositório e os repos de domínio extraídos dele a consomem pelo
-`requirements.yml`, fixando uma tag:
+Os roles genéricos de base Linux e Proxmox (`common_base`, `proxmox_sdn`,
+`network_router` e os demais) vivem na collection `viniclus.infra_core`, no
+repositório [`infra-ansible-core`](https://github.com/VINIClUS/infra-ansible-core),
+com tags `X.Y.Z`. Este repositório e os repos de domínio extraídos dele a consomem
+pelo `requirements.yml`, fixando uma tag, e os playbooks chamam esses roles pelo
+FQCN (`viniclus.infra_core.<role>`) com a tag no nome curto:
 
 ```bash
 ansible-galaxy collection install -r requirements.yml -p .ansible/collections
 ```
+
+Instale antes de rodar playbooks ou testes. Mudanças nos roles do núcleo são
+feitas no `infra-ansible-core`, nunca copiadas para cá.
 
 O `requirements.yml` é um lock exato: toda collection, inclusive as dependências
 transitivas, tem versão `X.Y.Z`, e o núcleo vem só pela URL git na tag fixada. O
@@ -110,7 +114,7 @@ rtk docker build -t infra-ansible-tools:local -f tools\ansible\Dockerfile .
 ## Lab container host
 
 `playbooks/lab-container-host.yml` importa o baseline Linux seguro e acrescenta
-o role `container_runtime`. Ele permanece inerte ate que um inventory efemero
+o role `viniclus.infra_core.container_runtime`. Ele permanece inerte ate que um inventory efemero
 declare explicitamente um usuario tecnico existente:
 
 ```yaml

@@ -3,4 +3,4 @@
   hosts: proxmox_nodes
   gather_facts: false
   roles:
-    - proxmox_readonly
+    - viniclus.infra_core.proxmox_readonly

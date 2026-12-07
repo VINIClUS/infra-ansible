@@ -42,6 +42,11 @@ or the system changes a run. CI and the production deploy both require the
 installed set to equal the lock; the deploy builds it in a fresh directory and
 swaps it in before running any playbook.
 
+Playbooks here call those roles by FQCN (`viniclus.infra_core.<role>`); the
+role names used in the sections below, such as `proxmox_firewall` or
+`network_router`, refer to that collection unless they belong to a domain
+stack.
+
 ## Runtime profiles
 
 The existing integration model below is the municipal/Proxmox profile.

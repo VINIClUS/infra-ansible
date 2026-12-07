@@ -5,6 +5,6 @@
   gather_facts: true
   serial: 1
   roles:
-    - role: proxmox_backup_storage
+    - role: viniclus.infra_core.proxmox_backup_storage
       tags:
         - proxmox_backup_storage

@@ -4,5 +4,5 @@
   connection: local
   gather_facts: false
   roles:
-    - role: cloudflare_access_application
+    - role: viniclus.infra_core.cloudflare_access_application
       tags: [cloudflare_access_application]

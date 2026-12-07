@@ -1,3 +1,0 @@
----
-cloudinit_guest_enabled: false
-cloudinit_guest_user: ""
