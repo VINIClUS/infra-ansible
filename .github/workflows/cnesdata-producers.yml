@@ -30,12 +30,12 @@ jobs:
       contents: read
       id-token: write
     uses: "VINIClUS/infra-ansible/.github/workflows/reusable-cnesdata-observer.yml@\
-      04bd735217490e50bbf882f1f57538b44ebe02dd"
+      ed439aba575aead6155d991a2fed35b310b41696"
     with:
       purpose: ${{ inputs.purpose }}
       role: ${{ inputs.role }}
       source_sha: ${{ inputs.source_sha }}
-      x_star: 04bd735217490e50bbf882f1f57538b44ebe02dd
+      x_star: ed439aba575aead6155d991a2fed35b310b41696
       request: ${{ inputs.request }}
     secrets:
       report_hmac_key: ${{ secrets.report_hmac_key }}
