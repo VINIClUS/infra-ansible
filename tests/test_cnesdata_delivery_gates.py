@@ -678,6 +678,40 @@ def test_applied_state_continua_recusando_o_que_nao_e_normalizacao_do_provider_e
         replaced_resource(contract, kind, after, observed)()
 
 
+SFN_REVISION = "2d8a1c80-6617-4571-8991-1f0b58ade7f3"
+SFN_PRIOR_REVISION = "0b7e9c1d-1a2b-4c3d-8e9f-0123456789ab"
+
+
+def updated_machine(contract, planned, applied, *, kind="aws_sfn_state_machine"):
+    after = {"name": "processor", "definition": '{"StartAt":"unit"}', "revision_id": planned, "status": "ACTIVE",
+             "publish": False, "state_machine_version_arn": ""}
+    plan = {"resource_changes": [{"mode": "managed", "type": kind, "address": f"module.processing.{kind}.processor[0]",
+        "change": {"actions": ["update"], "after": after, "after_unknown": {}}}]}
+    state = {"resources": [{"mode": "managed", "module": "module.processing", "type": kind, "name": "processor",
+        "instances": [{"index_key": 0, "attributes": dict(after, **applied)}]}]}
+    return lambda: contract.applied_state(plan, state)
+
+
+@pytest.mark.parametrize("planned", ["", SFN_PRIOR_REVISION])
+def test_applied_state_aceita_a_revisao_nova_da_state_machine_atualizada(contract, planned):
+    updated_machine(contract, planned, {"revision_id": SFN_REVISION})()
+
+
+@pytest.mark.parametrize("planned,applied,kind", [
+    ("", {"revision_id": "not-a-revision"}, "aws_sfn_state_machine"),
+    ("", {"revision_id": SFN_REVISION.upper()}, "aws_sfn_state_machine"),
+    (SFN_PRIOR_REVISION, {"revision_id": ""}, "aws_sfn_state_machine"),
+    ("fixed", {"revision_id": SFN_REVISION}, "aws_sfn_state_machine"),
+    ("", {"revision_id": None}, "aws_sfn_state_machine"),
+    ("", {"revision_id": SFN_REVISION, "definition": '{"StartAt":"audit"}'}, "aws_sfn_state_machine"),
+    ("", {"revision_id": SFN_REVISION, "state_machine_version_arn": "arn:version"}, "aws_sfn_state_machine"),
+    ("", {"revision_id": SFN_REVISION}, "aws_iam_role"),
+])
+def test_applied_state_continua_recusando_o_que_nao_e_a_revisao_nova_da_state_machine(contract, planned, applied, kind):
+    with pytest.raises(ValueError):
+        updated_machine(contract, planned, applied, kind=kind)()
+
+
 def test_bootstrap_accepts_only_issued_same_certificate_with_unchanged_pending_state(outputs, contract):
     from fixtures.cnesdata_outputs import ACCOUNT, CERT, fixture
     state, api, observed, _, _ = fixture()
