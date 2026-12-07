@@ -157,15 +157,15 @@ Assert-FileContains -RelativePath "inventories\example\group_vars\all.yml" -Patt
 Assert-FileContains -RelativePath "inventories\example\group_vars\all.yml" -Pattern "pve_token_secret"
 Assert-FileContains -RelativePath "inventories\example\group_vars\all.yml" -Pattern "OBJECT_STORAGE_ACCESS_KEY"
 Assert-FileContains -RelativePath "inventories\example\group_vars\all.yml" -Pattern "OBJECT_STORAGE_SECRET_KEY"
-Assert-FileContains -RelativePath "tools\ansible\Dockerfile" -Pattern "boto3>=1\.35\.0"
+Assert-FileContains -RelativePath "tools\ansible\requirements-image.txt" -Pattern "(?m)^boto3=="
 Assert-FileContains -RelativePath "requirements.yml" -Pattern "community\.proxmox"
 Assert-FileContains -RelativePath "roles\proxmox_lxc_guest\defaults\main.yml" -Pattern "proxmox_lxc_guest_enabled:\s+false"
 Assert-FileContains -RelativePath "roles\proxmox_lxc_guest\tasks\main.yml" -Pattern "community\.proxmox\.proxmox"
 Assert-FileContains -RelativePath "playbooks\provision-ansible-controller.yml" -Pattern "ansible_controller_bootstrap"
 Assert-FileContains -RelativePath "requirements.yml" -Pattern "community\.postgresql"
-Assert-FileContains -RelativePath "tools\ansible\Dockerfile" -Pattern 'proxmoxer>=2\.3'
-Assert-FileContains -RelativePath "tools\ansible\Dockerfile" -Pattern "psycopg"
-Assert-FileContains -RelativePath "tools\ansible\Dockerfile" -Pattern "requests"
+Assert-FileContains -RelativePath "tools\ansible\requirements-image.txt" -Pattern '(?m)^proxmoxer==2\.3'
+Assert-FileContains -RelativePath "tools\ansible\requirements-image.txt" -Pattern "(?m)^psycopg=="
+Assert-FileContains -RelativePath "tools\ansible\requirements-image.txt" -Pattern "(?m)^requests=="
 Assert-FileContains -RelativePath "tools\ansible\Dockerfile" -Pattern "age"
 Assert-FileContains -RelativePath "roles\minio_artifacts\tasks\main.yml" -Pattern "amazon\.aws\.s3_bucket_info"
 $exampleHosts = Get-Content -Raw -LiteralPath (Join-Path $RepoRoot "inventories\example\hosts.yml")

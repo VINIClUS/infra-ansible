@@ -1,0 +1,11 @@
+# Python runtime of the operator image. Regenerate the lock with:
+# uv pip compile --python-version 3.12 --generate-hashes \
+#   tools/ansible/requirements-image.in -o tools/ansible/requirements-image.txt
+ansible-core==2.21.6
+ansible-lint==26.11.0
+yamllint==1.38.0
+boto3>=1.35.0
+botocore>=1.35.0
+proxmoxer>=2.3.0
+psycopg[binary]>=3.2.0
+requests>=2.32.0

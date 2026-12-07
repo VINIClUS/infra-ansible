@@ -14,6 +14,22 @@ inventory, secret values, Packer template builds, or domain bootstrap logic.
 - `sus-siha-bootstrap` remains the source for DATASUS/SIHA operational
   automation.
 
+## Shared core collection
+
+The generic Linux baseline and Proxmox roles are published as the Ansible
+collection `viniclus.infra_core` from the public `infra-ansible-core`
+repository, versioned by immutable `X.Y.Z` tags. This repository and the domain
+repositories extracted from it consume the core through `requirements.yml`
+(`type: git`, `version: X.Y.Z`) instead of copying roles.
+
+`requirements.yml` is an exact lock: every Galaxy collection, transitive
+dependencies included, is pinned to `X.Y.Z`. `ansible.cfg` resolves
+collections only from the git-ignored `.ansible/collections`
+(`collections_scan_sys_path = False`), so nothing installed under `~/.ansible`
+or the system changes a run. CI and the production deploy both require the
+installed set to equal the lock; the deploy builds it in a fresh directory and
+swaps it in before running any playbook.
+
 ## Runtime profiles
 
 The existing integration model below is the municipal/Proxmox profile.
