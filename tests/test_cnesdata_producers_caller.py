@@ -9,7 +9,7 @@ from test_cnesdata_producers_assembler import CALLER_K
 from tools.cnesdata_delivery.producers import release_guard
 
 ROOT = Path(__file__).resolve().parents[1]
-X_STAR = "ed439aba575aead6155d991a2fed35b310b41696"
+X_STAR = "b3d004a09b85926c91268e00daf47087e2ece5dd"
 REUSABLE = ".github/workflows/reusable-cnesdata-observer.yml"
 
 
