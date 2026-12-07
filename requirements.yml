@@ -9,13 +9,6 @@ collections:
     version: 2.1.0
   - name: community.postgresql
     version: 5.1.4
-  - name: community.docker
-    version: 5.4.1
-  # Dependency of community.docker.
-  - name: community.library_inventory_filtering_v1
-    version: 1.1.5
-  - name: amazon.aws
-    version: 11.4.0
   # Shared core roles (viniclus.infra_core). Bump only to a published X.Y.Z tag;
   # the controller deploy installs exactly this tag and refuses a moved one.
   - name: https://github.com/VINIClUS/infra-ansible-core.git

@@ -1,8 +1,9 @@
 # Runbook: rotating ansible-controller secrets
 
-Infisical, and the automated bootstrap seeder that provisioned secrets
-through it (`tools/bootstrap/seed_ansible_controller_secrets.py`), were
-retired in September 2026. This is a manual runbook replacing what that
+The automated bootstrap seeder that provisioned secrets
+(`tools/bootstrap/seed_ansible_controller_secrets.py`) was retired in
+September 2026, along with the external secret store it used; neither must be
+reintroduced. This is a manual runbook replacing what that
 script did automatically: create/rotate/delete with compensation on
 partial failure, paginated readback verification, and a coordinated
 write into the inventory repository. Secrets now live encrypted in
@@ -145,20 +146,6 @@ other order causes an outage.
   confirm the health check passes, then delete the old service token
   (`DELETE .../access/service_tokens/<old_id>`).
 
-### `OBJECT_STORAGE_ACCESS_KEY` / `OBJECT_STORAGE_SECRET_KEY` (MinIO)
-
-- **Vault**: `vault_object_storage_access_key` /
-  `vault_object_storage_secret_key` in `group_vars/minio/vault.yml`.
-- **External counterpart**: an access key pair on the MinIO instance
-  (`s3.vinisantana.com`). This was never managed by the seed script —
-  it was always provisioned directly on MinIO and only *read* from
-  Infisical. **MinIO is decommissioned with no return date as of this
-  writing** (`https://s3.vinisantana.com` / `https://minio.vinisantana.com`
-  return HTTP 502); there is currently no live service to rotate a key
-  against. If MinIO is restored, generate a new key pair on the MinIO
-  admin console or `mc admin user svcacct add`, put it in the vault,
-  and revoke the old key pair the same way.
-
 ### `CLOUDFLARE_API_TOKEN`
 
 - **Vault**: `vault_cloudflare_api_token` in
@@ -200,5 +187,5 @@ tokens — do not confuse them:
   place listed above simultaneously — plan this as its own change, not
   a per-secret rotation.
 - **`ANSIBLE_EDGE_SSH_PRIVATE_KEY`** — provisioned directly on the edge
-  host out of band; was never in Infisical (`docs/safety.md` predates
-  this runbook and already documented this).
+  host out of band; it never lives in the inventory vault
+  (see `docs/safety.md`).

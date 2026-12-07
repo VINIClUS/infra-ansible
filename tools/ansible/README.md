@@ -45,7 +45,7 @@ rtk docker run --rm `
   -v ${PWD}\..\infra-ansible-inventory:/work/infra-ansible-inventory `
   -w /work/infra-ansible-inventory `
   infra-ansible-tools:local `
-  -i inventories/prod/hosts.yml ../infra-ansible/playbooks/site.yml --limit localhost
+  -i inventories/prod/hosts.yml ../infra-ansible/playbooks/<playbook>.yml --limit <host>
 ```
 
 `infra-ansible-inventory/ansible.cfg` sets `vault_password_file` to

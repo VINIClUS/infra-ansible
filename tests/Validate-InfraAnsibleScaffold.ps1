@@ -13,6 +13,15 @@ function Assert-PathExists {
     }
 }
 
+function Assert-PathAbsent {
+    param([string] $RelativePath)
+
+    $path = Join-Path $RepoRoot $RelativePath
+    if (Test-Path -LiteralPath $path) {
+        throw "Decommissioned path must stay removed: $RelativePath"
+    }
+}
+
 function Assert-FileContains {
     param(
         [string] $RelativePath,
@@ -36,13 +45,10 @@ $requiredPaths = @(
     "docs\safety.md",
     "inventories\example\hosts.yml",
     "inventories\example\group_vars\all.yml",
-    "playbooks\site.yml",
-    "playbooks\validate-minio-access.yml",
     "playbooks\proxmox-template-preflight.yml",
     "playbooks\proxmox-backup-storage.yml",
     "playbooks\proxmox-firewall.yml",
     "playbooks\provision-ansible-controller.yml",
-    "playbooks\publish-validation-report.yml",
     "playbooks\bootstrap-esus-pec.yml",
     "playbooks\bootstrap-sus-siha.yml",
     "playbooks\linux-baseline.yml",
@@ -52,7 +58,6 @@ $requiredPaths = @(
     "roles\ssh_hardening\tasks\main.yml",
     "roles\firewall_base\tasks\main.yml",
     "roles\cloudinit_guest\tasks\main.yml",
-    "roles\minio_artifacts\tasks\main.yml",
     "roles\monitoring_agent\tasks\main.yml",
     "roles\backup_client\tasks\main.yml",
     "roles\proxmox_readonly\tasks\main.yml",
@@ -109,17 +114,23 @@ foreach ($relativePath in $requiredPaths) {
     Assert-PathExists -RelativePath $relativePath
 }
 
-Assert-FileContains -RelativePath "docs\safety.md" -Pattern "Infisical"
-Assert-FileContains -RelativePath "docs\safety.md" -Pattern "MinIO"
+Assert-FileContains -RelativePath "docs\safety.md" -Pattern "/var/backups/semaphore"
+Assert-FileContains -RelativePath "docs\safety.md" -Pattern "vzdump"
 Assert-FileContains -RelativePath "docs\safety.md" -Pattern "No secrets in Git"
 Assert-FileContains -RelativePath "docs\architecture.md" -Pattern "ansible-vault"
 Assert-FileContains -RelativePath "docs\architecture.md" -Pattern "project\s+repositories"
 Assert-FileContains -RelativePath "docs\safety.md" -Pattern "vault_password_file"
+foreach ($removedPath in @(
+    "playbooks\site.yml",
+    "playbooks\validate-minio-access.yml",
+    "playbooks\publish-validation-report.yml",
+    "roles\minio_artifacts"
+)) {
+    Assert-PathAbsent -RelativePath $removedPath
+}
 $envExample = Get-Content -Raw -LiteralPath (Join-Path $RepoRoot ".env.example")
 foreach ($requiredVariable in @(
-        "ANSIBLE_VAULT_PASSWORD=",
-        "OBJECT_STORAGE_ACCESS_KEY=",
-        "OBJECT_STORAGE_SECRET_KEY="
+        "ANSIBLE_VAULT_PASSWORD="
     )) {
     if ($envExample -notmatch [regex]::Escape($requiredVariable)) {
         throw ".env.example does not declare $requiredVariable"
@@ -130,7 +141,9 @@ foreach ($legacyVariable in @(
         "INFISICAL_PROJECT_SLUG=",
         "INVENTORY_INFISICAL_",
         "MINIO_ACCESS_KEY=",
-        "MINIO_SECRET_KEY="
+        "MINIO_SECRET_KEY=",
+        "OBJECT_STORAGE_ACCESS_KEY=",
+        "OBJECT_STORAGE_SECRET_KEY="
     )) {
     if ($envExample -match [regex]::Escape($legacyVariable)) {
         throw ".env.example still declares legacy variable $legacyVariable"
@@ -153,11 +166,7 @@ Assert-FileContains -RelativePath "docs\architecture.md" -Pattern "keep-last=2"
 Assert-FileContains -RelativePath "docs\safety.md" -Pattern "is_mountpoint"
 Assert-FileContains -RelativePath "docs\safety.md" -Pattern "--limit"
 Assert-FileContains -RelativePath "docs\safety.md" -Pattern "recovery-preflight"
-Assert-FileContains -RelativePath "inventories\example\group_vars\all.yml" -Pattern "minio_buckets"
 Assert-FileContains -RelativePath "inventories\example\group_vars\all.yml" -Pattern "pve_token_secret"
-Assert-FileContains -RelativePath "inventories\example\group_vars\all.yml" -Pattern "OBJECT_STORAGE_ACCESS_KEY"
-Assert-FileContains -RelativePath "inventories\example\group_vars\all.yml" -Pattern "OBJECT_STORAGE_SECRET_KEY"
-Assert-FileContains -RelativePath "tools\ansible\requirements-image.txt" -Pattern "(?m)^boto3=="
 Assert-FileContains -RelativePath "requirements.yml" -Pattern "community\.proxmox"
 Assert-FileContains -RelativePath "roles\proxmox_lxc_guest\defaults\main.yml" -Pattern "proxmox_lxc_guest_enabled:\s+false"
 Assert-FileContains -RelativePath "roles\proxmox_lxc_guest\tasks\main.yml" -Pattern "community\.proxmox\.proxmox"
@@ -167,7 +176,13 @@ Assert-FileContains -RelativePath "tools\ansible\requirements-image.txt" -Patter
 Assert-FileContains -RelativePath "tools\ansible\requirements-image.txt" -Pattern "(?m)^psycopg=="
 Assert-FileContains -RelativePath "tools\ansible\requirements-image.txt" -Pattern "(?m)^requests=="
 Assert-FileContains -RelativePath "tools\ansible\Dockerfile" -Pattern "age"
-Assert-FileContains -RelativePath "roles\minio_artifacts\tasks\main.yml" -Pattern "amazon\.aws\.s3_bucket_info"
+$imageLock = Get-Content -Raw -LiteralPath (Join-Path $RepoRoot "tools\ansible\requirements-image.txt")
+if ($imageLock -match "(?m)^(boto3|botocore)==") {
+    throw "operator image lock must not include boto3/botocore (object storage was decommissioned)"
+}
+if ((Get-Content -Raw -LiteralPath (Join-Path $RepoRoot "requirements.yml")) -match "amazon\.aws") {
+    throw "requirements.yml must not include amazon.aws"
+}
 $exampleHosts = Get-Content -Raw -LiteralPath (Join-Path $RepoRoot "inventories\example\hosts.yml")
 foreach ($projectGroup in @("esus_pec:", "sus_siha:")) {
     if ($exampleHosts -match [regex]::Escape($projectGroup)) {

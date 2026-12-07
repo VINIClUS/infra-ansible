@@ -95,23 +95,28 @@
   no_log: true
   when: not semaphore_controller_rollback_mode | bool
 
+- name: Validate local Semaphore backup retention contract
+  ansible.builtin.assert:
+    that:
+      - semaphore_controller_backup_dir is match('^/[a-zA-Z0-9._/-]+$')
+      - semaphore_controller_backup_dir is not search('(^|/)\.\.?(/|$)')
+      - semaphore_controller_backup_dir != '/'
+      - semaphore_controller_backup_keep_last is integer
+      - semaphore_controller_backup_keep_last | int >= 2
+    fail_msg: >-
+      The local Semaphore backup directory must be an absolute path and
+      semaphore_controller_backup_keep_last must be an integer of at least 2.
+
 - name: Read protected Semaphore transaction values
   ansible.builtin.set_fact:
     semaphore_controller_transaction_environment:
       age_identity: "{{ ansible_backup_age_identity | default('') }}"
-      minio_access_key: "{{ minio_access_key | default('') }}"
-      minio_secret_key: "{{ minio_secret_key | default('') }}"
   no_log: true
 
 - name: Validate protected Semaphore transaction contract
   ansible.builtin.assert:
     that:
       - semaphore_controller_backup_age_recipient is match('^age1[0-9a-z]+$')
-      - semaphore_controller_minio_endpoint_url | length > 0
-      - semaphore_controller_minio_region | length > 0
-      - semaphore_controller_minio_buckets is mapping
-      - semaphore_controller_minio_buckets.backups is defined
-      - semaphore_controller_minio_buckets.artifacts is defined
       - >-
         semaphore_controller_transaction_environment.age_identity |
         length > 0
@@ -121,21 +126,8 @@
       - >-
         semaphore_controller_transaction_environment.age_identity is
         match('(?s)^(?:#[^\r\n]*\n)*AGE-SECRET-KEY-1[0-9A-Z]+\n?$')
-      - >-
-        semaphore_controller_transaction_environment.minio_access_key |
-        length > 0
-      - >-
-        semaphore_controller_transaction_environment.minio_access_key is not
-        search('[\r\n]')
-      - >-
-        semaphore_controller_transaction_environment.minio_secret_key |
-        length > 0
-      - >-
-        semaphore_controller_transaction_environment.minio_secret_key is not
-        search('[\r\n]')
     fail_msg: >-
-      The public backup recipient, MinIO contract, native age identity, and
-      single-line MinIO credentials are required.
+      The public backup recipient and the native age identity are required.
   no_log: true
 
 - name: Inspect pre-run Semaphore setup state
