@@ -109,6 +109,14 @@ jobs:
       platform_evidence_version: ${{ steps.gate.outputs.platform_evidence_version }}
       platform_evidence_sha256: ${{ steps.gate.outputs.platform_evidence_sha256 }}
     steps:
+      # host_gate.durable requires a private parent; hosted runners create RUNNER_TEMP 0755.
+      - name: Make the runner temp directory private before the gate
+        id: private-runner-temp
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod 700 "${RUNNER_TEMP}"
+          test "$(stat -c '%a' "${RUNNER_TEMP}")" = 700
       - name: Reload the authenticated producer and checksum-locked SDK closure
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         with:
