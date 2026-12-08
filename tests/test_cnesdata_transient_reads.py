@@ -229,3 +229,40 @@ def test_apply_e_admitido_a_200_segundos_numa_janela_de_330():
     window = {"close": 1000, "input_deadline": 9000, "fixed_deadline": 1000 + windows["fixed_deadline_seconds"],
               "stage": "phase-c-audit", "admitted_at": 2000, "deadline": 2330, "decision": None, "windows": windows}
     lc.phase_capacity(window, now=2200, credential_deadline=9000, operation_seconds=apply_timeout)
+
+
+def test_guarda_do_keeper_roda_entre_as_tentativas_de_leitura(monkeypatch):
+    opener = Opener(_http(503), _http(503), Response(b'{"ok":true}'))
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *handlers: opener)
+    monkeypatch.setattr(time, "sleep", lambda seconds: None)
+    ticks = []
+    api = provenance.GitHub("synthetic-token")
+    api.between_retries = lambda: ticks.append(1)
+    assert api.read_conditional(RUNS) == {"ok": True}
+    assert len(ticks) == 4
+
+
+def test_guarda_que_falha_entre_tentativas_interrompe_a_leitura(monkeypatch):
+    opener = Opener(_http(503), Response(b'{"ok":true}'))
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *handlers: opener)
+    monkeypatch.setattr(time, "sleep", lambda seconds: None)
+    api = provenance.GitHub("synthetic-token")
+
+    def lost():
+        raise ValueError("lease safety margin")
+
+    api.between_retries = lost
+    try:
+        api.read(RUNS)
+    except ValueError as error:
+        assert str(error) == "lease safety margin"
+    else:
+        raise AssertionError("expected ValueError")
+
+
+def test_keeper_registra_o_tick_entre_tentativas_no_leitor_interno():
+    import inspect
+    from tools.cnesdata_delivery import application_gate
+    source = inspect.getsource(application_gate)
+    assert 'getattr(api, "_inner", api).between_retries = getattr(keeper, "tick", None)' in source
+    assert callable(application_gate.Keeper.tick)

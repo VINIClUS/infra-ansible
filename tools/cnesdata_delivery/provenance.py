@@ -313,8 +313,10 @@ BOUNDED_DEADLINE = "hard SDK/DNS deadline; recovery_required"
 LISTED_DELAYS = (2, 4, 8, 15, 30)
 
 
-def _retrying(call):
-    """GETs only: transient API, network, blob and stalled-read failures retry with backoff; the last error is raised."""
+def _retrying(call, between=None):
+    """GETs only: transient API, network, blob and stalled-read failures retry with backoff; the last error is raised.
+
+    `between` (the keeper tick, when set) runs before and after each backoff so retries never outlive the lease."""
     from tools.cnesdata_delivery.aws_boundary import bounded
     for attempt in range(BLOB_ATTEMPTS):
         try:
@@ -327,7 +329,11 @@ def _retrying(call):
             error = failure
         if attempt + 1 == BLOB_ATTEMPTS:
             raise error from None
+        if between is not None:
+            between()
         time.sleep(BLOB_BACKOFF_SECONDS[attempt])
+        if between is not None:
+            between()
 
 
 def read_listed(api, path, *, raw=False, guard=None):
@@ -371,11 +377,12 @@ class GitHub:
         self.rate = None
 
     def read(self, path, *, raw=False, maximum=192 * 1024**2):
-        return _retrying(lambda: self._read(path, raw=raw, maximum=maximum))
+        return _retrying(lambda: self._read(path, raw=raw, maximum=maximum), getattr(self, "between_retries", None))
 
     def read_conditional(self, path, *, maximum=192 * 1024**2):
         """Poll read: sends the last etag and reuses the cached full body on 304; never treats 304 as empty."""
-        return _retrying(lambda: self._read(path, raw=False, maximum=maximum, conditional=True))
+        return _retrying(lambda: self._read(path, raw=False, maximum=maximum, conditional=True),
+                         getattr(self, "between_retries", None))
 
     def _record_rate(self, headers):
         names = ("limit", "used", "remaining")

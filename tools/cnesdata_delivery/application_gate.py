@@ -3598,6 +3598,7 @@ def execute(admitted, *, validators=None, event_source=None, product=None):
                     api=api, governance=governance, evidence_aws=aws)
     register_terminal_validators(keeper, validators)
     owner = keeper.acquire(preparation_deadline=int(keeper.clock()) + 900)
+    getattr(api, "_inner", api).between_retries = getattr(keeper, "tick", None)
     _publish_stage_open(keeper, api, run, governance, credential_limit, keeper.clock)
     next_event = event_source(api=api, governance=governance, run=run, owner=owner, guard=KeeperGuard(keeper), keeper=keeper,
                               clock=keeper.clock)
