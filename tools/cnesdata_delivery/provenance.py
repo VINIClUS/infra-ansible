@@ -337,13 +337,19 @@ def _retrying(call, between=None):
 
 
 def read_listed(api, path, *, raw=False, guard=None):
-    """An artifact already listed may answer 404 for a short while; retry that only, within LISTED_DELAYS."""
+    """An artifact already listed may answer 404 for a short while; retry that only, within LISTED_DELAYS.
+
+    Without an explicit guard, the reader's registered keeper tick (`between_retries`) runs around each backoff."""
+    if guard is None:
+        guard = getattr(getattr(api, "_inner", api), "between_retries", None)
     for delay in (*LISTED_DELAYS, None):
         try:
             return api.read(path, raw=raw)
         except GitHubHTTPFailure as error:
             if error.status != 404 or delay is None:
                 raise
+        if guard is not None:
+            guard()
         time.sleep(delay)
         if guard is not None:
             guard()

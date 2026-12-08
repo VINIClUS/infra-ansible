@@ -266,3 +266,30 @@ def test_keeper_registra_o_tick_entre_tentativas_no_leitor_interno():
     source = inspect.getsource(application_gate)
     assert 'getattr(api, "_inner", api).between_retries = getattr(keeper, "tick", None)' in source
     assert callable(application_gate.Keeper.tick)
+
+
+def test_leitura_listada_roda_a_guarda_do_keeper_registrada_no_leitor(monkeypatch):
+    monkeypatch.setattr(time, "sleep", lambda seconds: None)
+    ticks = []
+
+    class Inner:
+        between_retries = staticmethod(lambda: ticks.append(1))
+
+        def __init__(self):
+            self.misses = 2
+
+        def read(self, path, raw=False):
+            if self.misses:
+                self.misses -= 1
+                raise provenance.GitHubHTTPFailure(404)
+            return {"ok": True}
+
+    class Wrapper:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def read(self, path, raw=False):
+            return self._inner.read(path, raw=raw)
+
+    assert provenance.read_listed(Wrapper(Inner()), RUNS) == {"ok": True}
+    assert len(ticks) == 4
