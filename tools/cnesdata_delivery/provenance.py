@@ -1,5 +1,6 @@
 """Authenticated GitHub provenance and complete sanitized admission proof."""
 import base64
+import http.client
 import io
 import os
 import re
@@ -58,14 +59,14 @@ def lifecycle_artifact(api, reference, now, *, source, run_id, attempt, producer
             and job["name"] == producer_name and job["status"] == "completed" and job["conclusion"] == "success",
             "completed original producer job required")
     path = f"{prefix}/actions/artifacts/{reference['artifact_id']}"
-    metadata = api.read(path)
+    metadata = read_listed(api, path)
     require(metadata["id"] == reference["artifact_id"] and metadata["digest"] == reference["artifact_digest"]
             and metadata["name"] == artifact_name
             and metadata["workflow_run"]["id"] == run_id and metadata["workflow_run"]["head_sha"] == source
             and metadata.get("expired") is False and instant(metadata["expires_at"]) > now
             and instant(job["started_at"]) < instant(metadata["created_at"]) < instant(job["completed_at"]),
             "artifact exact job interval/attempt")
-    raw = api.read(path + "/zip", raw=True)
+    raw = read_listed(api, path + "/zip", raw=True)
     require("sha256:" + sha(raw) == reference["artifact_digest"], "artifact original archive bytes")
     return unzip(raw)
 
@@ -307,6 +308,53 @@ def _blob(target):
         raise _TransientDownload(error) from error
 
 
+API_TRANSIENT_STATUS = frozenset({500, 502, 503, 504})
+BOUNDED_DEADLINE = "hard SDK/DNS deadline; recovery_required"
+LISTED_DELAYS = (2, 4, 8, 15, 30)
+
+
+def _retrying(call, between=None):
+    """GETs only: transient API, network, blob and stalled-read failures retry with backoff; the last error is raised.
+
+    `between` (the keeper tick, when set) runs before and after each backoff so retries never outlive the lease."""
+    from tools.cnesdata_delivery.aws_boundary import bounded
+    for attempt in range(BLOB_ATTEMPTS):
+        try:
+            return bounded(call)
+        except _TransientDownload as failure:
+            error = failure.error
+        except ValueError as failure:
+            if str(failure) != BOUNDED_DEADLINE:
+                raise
+            error = failure
+        if attempt + 1 == BLOB_ATTEMPTS:
+            raise error from None
+        if between is not None:
+            between()
+        time.sleep(BLOB_BACKOFF_SECONDS[attempt])
+        if between is not None:
+            between()
+
+
+def read_listed(api, path, *, raw=False, guard=None):
+    """An artifact already listed may answer 404 for a short while; retry that only, within LISTED_DELAYS.
+
+    Without an explicit guard, the reader's registered keeper tick (`between_retries`) runs around each backoff."""
+    if guard is None:
+        guard = getattr(getattr(api, "_inner", api), "between_retries", None)
+    for delay in (*LISTED_DELAYS, None):
+        try:
+            return api.read(path, raw=raw)
+        except GitHubHTTPFailure as error:
+            if error.status != 404 or delay is None:
+                raise
+        if guard is not None:
+            guard()
+        time.sleep(delay)
+        if guard is not None:
+            guard()
+
+
 def _refuse_rate_limited(error):
     """A 403/429 that carries rate-limit headers or retry-after is github=rate_limited: logged once, never retried."""
     headers = error.headers
@@ -335,19 +383,12 @@ class GitHub:
         self.rate = None
 
     def read(self, path, *, raw=False, maximum=192 * 1024**2):
-        from tools.cnesdata_delivery.aws_boundary import bounded
-        for attempt in range(BLOB_ATTEMPTS):
-            try:
-                return bounded(lambda: self._read(path, raw=raw, maximum=maximum))
-            except _TransientDownload as failure:
-                if attempt + 1 == BLOB_ATTEMPTS:
-                    raise failure.error from None
-                time.sleep(BLOB_BACKOFF_SECONDS[attempt])
+        return _retrying(lambda: self._read(path, raw=raw, maximum=maximum), getattr(self, "between_retries", None))
 
     def read_conditional(self, path, *, maximum=192 * 1024**2):
         """Poll read: sends the last etag and reuses the cached full body on 304; never treats 304 as empty."""
-        from tools.cnesdata_delivery.aws_boundary import bounded
-        return bounded(lambda: self._read(path, raw=False, maximum=maximum, conditional=True))
+        return _retrying(lambda: self._read(path, raw=False, maximum=maximum, conditional=True),
+                         getattr(self, "between_retries", None))
 
     def _record_rate(self, headers):
         names = ("limit", "used", "remaining")
@@ -385,6 +426,8 @@ class GitHub:
                 return cached[1]
             _refuse_rate_limited(error)
             if not (raw and error.code in {301, 302, 303, 307}):
+                if error.code in API_TRANSIENT_STATUS:
+                    raise _TransientDownload(GitHubHTTPFailure(error.code)) from None
                 raise GitHubHTTPFailure(error.code)
             target = error.headers.get("Location", "")
             from urllib.parse import urlparse
@@ -392,10 +435,15 @@ class GitHub:
             require(host.scheme == "https" and host.hostname and
                     (host.hostname.endswith(".blob.core.windows.net") or host.hostname.endswith(".actions.githubusercontent.com")), "artifact redirect host")
             response = _blob(target)
+        except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException) as error:
+            raise _TransientDownload(error) from error
         with response:
             self._record_rate(response.headers)
             self._check_time(response.headers, start)
-            data = response.read(maximum + 1)
+            try:
+                data = response.read(maximum + 1)
+            except (TimeoutError, ConnectionError, http.client.HTTPException) as error:
+                raise _TransientDownload(error) from error
             require(len(data) <= maximum, "GitHub response limit")
             etag = response.headers.get("ETag")
         value = data if raw else loads(data)

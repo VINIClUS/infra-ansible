@@ -23,7 +23,7 @@ WINDOWS = {"stages": {"phase-b": 360, "api": 180, "static": 180, "unit": 120, "p
 def _zip(index):
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as archive:
-        archive.writestr("index.json", c.canonical(index))
+        archive.writestr(zipfile.ZipInfo("index.json", date_time=(2026, 1, 1, 0, 0, 0)), c.canonical(index))
     return buffer.getvalue()
 
 
@@ -109,6 +109,29 @@ def test_marcador_criado_antes_do_inicio_do_proprio_job_e_recusado():
 def test_marcador_do_futuro_e_recusado():
     with pytest.raises(ValueError, match="stage-open marker interval"):
         _wait(Api(created=5000), clock=Clock(1020))
+
+
+def test_marcador_criado_durante_o_poll_espera_o_proximo_poll_em_vez_de_recusar():
+    clock = Clock(1020)
+    assert _wait(Api(created=1021), clock=clock) == INDEX
+    assert clock.now == 1025
+
+
+def test_marcador_alem_da_tolerancia_de_um_poll_e_recusado():
+    with pytest.raises(ValueError, match="stage-open marker interval"):
+        _wait(Api(created=1026), clock=Clock(1020))
+
+
+def test_relogio_do_intervalo_e_lido_depois_das_leituras_do_marcador():
+    clock = Clock(1020)
+
+    class Slow(Api):
+        def read(self, path, raw=False):
+            clock.now += 1
+            return super().read(path, raw=raw)
+
+    assert _wait(Slow(created=1022), clock=clock) == INDEX
+    assert clock.now <= 1024
 
 
 def test_sem_marcador_espera_pelo_intervalo_e_falha_fechado_no_teto():
@@ -277,3 +300,10 @@ def test_marcador_de_estagio_sem_primeiro_job_externo_nao_e_publicado(monkeypatc
     with pytest.raises(ValueError, match="stage_wait=stage"):
         publish()
     assert uploads.calls == []
+
+
+def test_zip_do_dublê_e_deterministico_entre_segundos(monkeypatch):
+    import time as _time
+    first = _zip(INDEX)
+    monkeypatch.setattr(_time, "localtime", lambda *a: _time.struct_time((2030, 6, 6, 6, 6, 6, 0, 157, 0)))
+    assert _zip(INDEX) == first

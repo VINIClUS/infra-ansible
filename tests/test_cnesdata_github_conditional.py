@@ -152,7 +152,6 @@ def test_leitura_seguinte_substitui_os_numeros_de_limite_sem_zerar_o_registro(mo
 @pytest.mark.parametrize("error,message", [
     (_error(403, x_ratelimit_remaining="0", x_ratelimit_limit="5000", x_ratelimit_used="5000", x_ratelimit_resource="core"),
      "github=rate_limited"),
-    (_error(500), "GitHub HTTP failure"),
     (_error(401), "GitHub HTTP failure"),
     (_error(404), "GitHub HTTP failure"),
 ])
@@ -236,3 +235,12 @@ def test_leitor_do_host_gate_recusa_segmento_ponto_ponto_sem_abrir_conexao(monke
     with pytest.raises(ValueError, match="GitHub fixed host path"):
         api.read(path)
     assert opener.requests == []
+
+
+def test_5xx_na_leitura_condicional_e_repetido_e_devolve_o_corpo_novo(monkeypatch):
+    import time
+    monkeypatch.setattr(time, "sleep", lambda seconds: None)
+    api, opener = _api(monkeypatch, Response(b'{"a": 1}', ETag='"v1"'), _error(500), Response(b'{"a": 2}', ETag='"v2"'))
+    assert api.read_conditional(PATH) == {"a": 1}
+    assert api.read_conditional(PATH) == {"a": 2}
+    assert len(opener.requests) == 3

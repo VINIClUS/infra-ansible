@@ -70,11 +70,25 @@ def test_falha_de_rede_persistente_nos_payloads_falha_fechado_no_teto():
                                      ceiling=300, clock=clock, sleep=clock.sleep)
 
 
-@pytest.mark.parametrize("error", (lambda: GitHubHTTPFailure(500),
+@pytest.mark.parametrize("error", (lambda: GitHubHTTPFailure(404),
                                    lambda: urllib.error.HTTPError("https://api.github.com/x", 502, "bad", {}, None),
-                                   lambda: ValueError("hard SDK/DNS deadline; recovery_required")))
-def test_status_http_e_prazo_duro_nao_sao_transitorios_e_recusam_na_hora(error):
+                                   lambda: ValueError("stage-open marker metadata")))
+def test_status_http_permanente_e_recusa_nao_sao_transitorios_e_recusam_na_hora(error):
     clock = Clock()
     with pytest.raises((GitHubHTTPFailure, urllib.error.HTTPError, ValueError)):
         _stage(Failing(Api(), 1, error), clock)
     assert clock.now == 1020
+
+
+@pytest.mark.parametrize("error", (lambda: GitHubHTTPFailure(500),
+                                   lambda: ValueError("hard SDK/DNS deadline; recovery_required")))
+def test_5xx_da_api_e_prazo_duro_sao_poll_perdido_e_falham_fechado_no_teto(error):
+    clock = Clock()
+    with pytest.raises(ValueError, match="stage_wait=ceiling stage=phase-b"):
+        _stage(Failing(Api(), 10**6, error), clock)
+
+
+@pytest.mark.parametrize("error", (lambda: GitHubHTTPFailure(503),
+                                   lambda: ValueError("hard SDK/DNS deadline; recovery_required")))
+def test_5xx_da_api_e_prazo_duro_isolados_nao_derrubam_a_espera(error):
+    assert _stage(Failing(Api(), 1, error), Clock()) is not None

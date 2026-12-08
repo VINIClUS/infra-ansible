@@ -17,7 +17,7 @@ from tools.cnesdata_delivery.coordination_lease import Lease, Watchdog, mapped_d
 from tools.cnesdata_delivery.provenance import GitHub, historical_plan_governance, preflight, validate_proof
 
 UPLOAD_SHA = "043fb46d1a93c77aae656e7c1c64a875d1fc6a0a"
-VERIFY_RETRY_DELAYS = (0.5, 1.0, 1.5, 2.0, 3.0, 4.0)
+VERIFY_RETRY_DELAYS = (0.5, 1.0, 2.0, 4.0, 8.0, 15.0, 30.0, 60.0, 60.0)
 REFUSAL_CODES = frozenset({
     "GitHub HTTP failure", "GitHub time uncertainty", "GitHub response limit", "github=rate_limited",
     "current artifact metadata", "published artifact exact bytes", "R1 finalization deadline",

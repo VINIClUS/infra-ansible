@@ -2107,6 +2107,7 @@ class Keeper:
         self.authenticate_previous = authenticate_previous
         self.api, self.governance = api, governance
         self.predecessor_reference = None
+        self.released = False
         self._terminal_validators = {}  # Closed registry, empty by default: finish() refuses.
         self.predecessor = None
         self.evidence_aws = evidence_aws if evidence_aws is not None else getattr(store, "aws", None)
@@ -2273,6 +2274,11 @@ class Keeper:
             assessment |= {"accepted_modes": [], "restoration": facts["restoration"]}
         return {"assessment": assessment, "checkpoint": c.loads(reference["checkpoint_raw"], canonical=True), "inputs": inputs}
 
+    def retry_tick(self):
+        """GitHub read-retry hook: the keeper tick while the lease is held, inert after release (terminal publication)."""
+        if not self.released:
+            self.tick()
+
     def tick(self):
         """Called by the keeper polling loop; never by delegated jobs."""
         c.require(self.last_renewed is not None, "keeper not acquired")
@@ -2337,6 +2343,7 @@ class Keeper:
         try:
             self.lease.checkpoint(window | {"sequence": window["sequence"] + 1, "checkpoint_sha256": digest})
             self.lease.release(digest)
+            self.released = True
         except Exception:
             self.lease.failed = True
             raise
@@ -2404,6 +2411,18 @@ def _host_job(api, owner, guard, name=HOST_JOB):
     return job
 
 
+def _host_handoff_zip(api, path, guard):
+    from tools.cnesdata_delivery.provenance import LISTED_DELAYS, GitHubHTTPFailure
+    for delay in (*LISTED_DELAYS, None):
+        try:
+            return api.read(path, raw=True, maximum=HOST_ZIP_LIMIT)
+        except GitHubHTTPFailure as error:
+            if error.status != 404 or delay is None:
+                raise
+        time.sleep(delay)
+        guard.check(20)
+
+
 def _host_handoff_archive(api, owner, job, guard, artifact="cnesdata-host-handoff"):
     run_id = owner["run_id"]
     path = f"repos/{c.REPOSITORY}/actions/runs/{run_id}/artifacts?per_page=100&page=1"
@@ -2416,7 +2435,7 @@ def _host_handoff_archive(api, owner, job, guard, artifact="cnesdata-host-handof
               and c.instant(job["started_at"]) < c.instant(meta["created_at"]) <= c.instant(job["completed_at"]),
               "host handoff artifact identity")
     guard.check(20)
-    archive = api.read(f"repos/{c.REPOSITORY}/actions/artifacts/{meta['id']}/zip", raw=True, maximum=HOST_ZIP_LIMIT)
+    archive = _host_handoff_zip(api, f"repos/{c.REPOSITORY}/actions/artifacts/{meta['id']}/zip", guard)
     guard.check()
     c.require(type(archive) is bytes and len(archive) <= HOST_ZIP_LIMIT and meta["digest"] == "sha256:" + c.sha(archive),
               "host handoff digest")
@@ -3586,6 +3605,7 @@ def execute(admitted, *, validators=None, event_source=None, product=None):
                     api=api, governance=governance, evidence_aws=aws)
     register_terminal_validators(keeper, validators)
     owner = keeper.acquire(preparation_deadline=int(keeper.clock()) + 900)
+    getattr(api, "_inner", api).between_retries = getattr(keeper, "retry_tick", None)
     _publish_stage_open(keeper, api, run, governance, credential_limit, keeper.clock)
     next_event = event_source(api=api, governance=governance, run=run, owner=owner, guard=KeeperGuard(keeper), keeper=keeper,
                               clock=keeper.clock)
