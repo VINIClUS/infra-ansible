@@ -51,10 +51,15 @@ def test_404_persistente_no_marcador_listado_falha_fechado_no_teto():
     assert ceiling <= clock.now - 1020 <= ceiling + stage_wait.POLL_SECONDS
 
 
-@pytest.mark.parametrize("status", (403, 410, 500))
+@pytest.mark.parametrize("status", (403, 410))
 @pytest.mark.parametrize("zip_only", (False, True))
 def test_outro_status_no_artefato_do_marcador_listado_recusa_na_hora(status, zip_only):
     clock = Clock()
     with pytest.raises(GitHubHTTPFailure):
         _stage(Lagging(Api(), 1, status=status, zip_only=zip_only), clock)
     assert clock.now == 1020
+
+
+@pytest.mark.parametrize("zip_only", (False, True))
+def test_5xx_isolado_no_artefato_do_marcador_listado_e_poll_perdido(zip_only):
+    assert _stage(Lagging(Api(), 1, status=500, zip_only=zip_only), Clock()) is not None

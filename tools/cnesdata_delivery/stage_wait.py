@@ -60,7 +60,12 @@ def _pause(seconds):
 
 
 def _transient(error):
-    """Transport failure of a credential-free read (DNS, connect, reset, timeout); an HTTP status never is one."""
+    """A missed poll: transport failure, an API 5xx left after the reader's own retries, or a stalled read."""
+    from tools.cnesdata_delivery.provenance import BOUNDED_DEADLINE, GitHubHTTPFailure
+    if isinstance(error, GitHubHTTPFailure):
+        return error.status >= 500
+    if isinstance(error, ValueError):
+        return str(error) == BOUNDED_DEADLINE
     return isinstance(error, (OSError, http.client.HTTPException)) and not isinstance(error, urllib.error.HTTPError)
 
 
@@ -139,8 +144,9 @@ def _listed_read(api, path, raw=False):
         return None
 
 
-def _marker(api, run, job, *, stage, now):
-    """The unique marker inside this job's interval: None while it is not listed, ValueError on anything else."""
+def _marker(api, run, job, *, stage, clock):
+    """The unique marker inside this job's interval: None while it is not listed or newer than the clock
+    read after the listing (created during this poll, up to one poll ahead), ValueError on anything else."""
     from tools.cnesdata_delivery.provenance import unzip
     name = stage_open_name(stage, run["id"], run["run_attempt"])
     listing = api.read_conditional(f"{_root()}/runs/{run['id']}/artifacts?per_page=100&page=1")
@@ -157,7 +163,10 @@ def _marker(api, run, job, *, stage, now):
     c.require(metadata["id"] == found[0]["id"] and metadata["name"] == name and metadata["digest"] == found[0]["digest"]
               and metadata["workflow_run"]["id"] == run["id"] and metadata["workflow_run"]["head_sha"] == run["head_sha"]
               and metadata.get("expired") is False, "stage-open marker metadata")
-    c.require(c.instant(job["started_at"]) <= c.instant(metadata["created_at"]) <= now, "stage-open marker interval")
+    created, now = c.instant(metadata["created_at"]), int(clock())
+    c.require(c.instant(job["started_at"]) <= created <= now + POLL_SECONDS, "stage-open marker interval")
+    if created > now:
+        return None
     raw = _listed_read(api, path + "/zip", raw=True)
     if raw is None:
         return None
@@ -176,7 +185,7 @@ def wait_for_stage(api, run, *, job, stage, windows, clock=time.time, sleep=time
     ceiling = wait_ceiling(stage, windows)
     started = clock()
     while True:
-        index = _poll(lambda: _marker(api, run, job, stage=stage, now=int(clock())))
+        index = _poll(lambda: _marker(api, run, job, stage=stage, clock=clock))
         if index is not None:
             return index
         c.require(clock() - started < ceiling, f"stage_wait=ceiling stage={stage} seconds={ceiling}")

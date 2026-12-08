@@ -43,13 +43,13 @@ def _publication(api, run, plan_step, started, now):
 
 
 def _public_index(api, run, item, name, now):
-    from tools.cnesdata_delivery.provenance import unzip
+    from tools.cnesdata_delivery.provenance import read_listed, unzip
     path = f"repos/{c.REPOSITORY}/actions/artifacts/{item['id']}"
-    metadata = api.read(path)
+    metadata = read_listed(api, path)
     c.require(metadata["id"] == item["id"] and metadata["name"] == name and metadata["digest"] == item["digest"]
               and metadata["workflow_run"]["id"] == run["id"] and metadata.get("expired") is False
               and c.instant(metadata["expires_at"]) > now, "plan_inputs=publication_metadata")
-    raw = api.read(path + "/zip", raw=True)
+    raw = read_listed(api, path + "/zip", raw=True)
     c.require("sha256:" + c.sha(raw) == item["digest"], "plan_inputs=publication_digest")
     return unzip(raw)
 

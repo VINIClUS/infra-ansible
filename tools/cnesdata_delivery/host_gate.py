@@ -17,6 +17,7 @@ import fcntl
 import gzip
 import hashlib
 import hmac
+import http.client
 import importlib.util
 import io
 import ipaddress
@@ -2191,11 +2192,32 @@ def live_caller(caller, api, *, sleep=None, clock=None):
     )
 
 
+class _GitHubRetry(Exception):
+    def __init__(self, error):
+        super().__init__("transient GitHub read")
+        self.error = error
+
+
+GITHUB_RETRY_DELAYS = (2, 4, 8)
+GITHUB_API_TRANSIENT = frozenset({500, 502, 503, 504})
+GITHUB_BLOB_TRANSIENT = frozenset({404, 408, 429, 500, 502, 503, 504})
+
+
 class GitHub:
     def __init__(self, token, clock=None):
         self.token, self.clock = token, clock or Clock()
 
     def read(self, path, *, raw=False, maximum=2 * 1024**2):
+        """GETs only: transient API/blob/network failures retry with backoff; the last error is raised."""
+        for delay in (*GITHUB_RETRY_DELAYS, None):
+            try:
+                return self._read_once(path, raw=raw, maximum=maximum)
+            except _GitHubRetry as failure:
+                if delay is None:
+                    raise failure.error from None
+            time.sleep(delay)
+
+    def _read_once(self, path, *, raw, maximum):
         require(
             path.startswith("repos/")
             and ".." not in path.split("/")
@@ -2223,6 +2245,8 @@ class GitHub:
         try:
             response = urllib.request.build_opener(NoRedirect).open(request, timeout=20)
         except urllib.error.HTTPError as error:
+            if error.code in GITHUB_API_TRANSIENT:
+                raise _GitHubRetry(ValueError("GitHub response")) from None
             require(raw and error.code in {301, 302, 303, 307}, "GitHub response")
             target = urllib.parse.urlparse(error.headers.get("Location", ""))
             require(
@@ -2236,12 +2260,24 @@ class GitHub:
                 ),
                 "artifact redirect",
             )
-            response = urllib.request.build_opener(NoRedirect).open(
-                target.geturl(), timeout=20
-            )
+            try:
+                response = urllib.request.build_opener(NoRedirect).open(
+                    target.geturl(), timeout=20
+                )
+            except urllib.error.HTTPError as blob_error:
+                if blob_error.code in GITHUB_BLOB_TRANSIENT:
+                    raise _GitHubRetry(blob_error) from None
+                raise
+            except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException) as blob_error:
+                raise _GitHubRetry(blob_error) from blob_error
+        except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException) as error:
+            raise _GitHubRetry(error) from error
         with response:
             server = parsedate_to_datetime(response.headers["Date"]).timestamp()
-            data = response.read(maximum + 1)
+            try:
+                data = response.read(maximum + 1)
+            except (TimeoutError, ConnectionError, http.client.HTTPException) as error:
+                raise _GitHubRetry(error) from error
         require(
             len(data) <= maximum
             and self.clock.mono() - start <= 20

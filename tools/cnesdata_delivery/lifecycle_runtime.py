@@ -1576,7 +1576,7 @@ def execute(role):
             c.require(current_object == before_object and c.state_identity(current_raw) == before, "checkpoint changed before apply")
             session_owner.verify_managed(aws, authority, c.instant(os.environ["AWS_CREDENTIAL_EXPIRATION"]))
             guard.run([tofu, "apply", "-input=false", "-lock-timeout=20s", str(temp / "plan.bin")],
-                      cwd=root, env=env, output=temp / "apply.log", timeout=120)
+                      cwd=root, env=env, output=temp / "apply.log", timeout=90)
             after_raw, after_object = aws.get_state()
             state = c.loads(after_raw, state=True)
             c.applied_state(plan, state)

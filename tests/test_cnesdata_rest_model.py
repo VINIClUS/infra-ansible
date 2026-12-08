@@ -114,7 +114,9 @@ def test_leituras_do_lifecycle_artifact_sao_as_chamadas_api_read_da_funcao():
     (function,) = [n for n in ast.parse(source).body if isinstance(n, ast.FunctionDef) and n.name == "lifecycle_artifact"]
     calls = [n for n in ast.walk(function) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
              and n.func.attr == "read" and getattr(n.func.value, "id", "") == "api"]
-    assert len(calls) == stage_wait.LIFECYCLE_ARTIFACT_READS == 4
+    listed = [n for n in ast.walk(function) if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "read_listed"
+              and getattr(n.args[0], "id", "") == "api"]
+    assert len(calls) + len(listed) == stage_wait.LIFECYCLE_ARTIFACT_READS == 4
 
 
 def test_sondas_do_cnesdata_entram_com_as_constantes_que_o_p35c_entrega():

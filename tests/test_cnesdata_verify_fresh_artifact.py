@@ -127,7 +127,7 @@ def test_404_persistente_recusa_dentro_do_limite_de_espera(world):
     api, opener = world(*[_error(404)] * 20)
     with pytest.raises(ValueError, match="GitHub HTTP failure"):
         _verify(api)
-    assert 1 <= len(world.slept) <= 8 and sum(world.slept) <= 12
+    assert 1 <= len(world.slept) <= 10 and sum(world.slept) <= 181
     assert len(opener.requests) == len(world.slept) + 1
 
 
@@ -135,7 +135,7 @@ def test_metadados_pendentes_persistentes_recusam_dentro_do_limite_de_espera(wor
     api, opener = world(*[_metadata(digest=None)] * 20)
     with pytest.raises(ValueError, match="current artifact metadata"):
         _verify(api)
-    assert 1 <= len(world.slept) <= 8 and sum(world.slept) <= 12
+    assert 1 <= len(world.slept) <= 10 and sum(world.slept) <= 181
     assert len(opener.requests) == len(world.slept) + 1
 
 

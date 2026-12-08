@@ -97,8 +97,8 @@ def test_download_do_artefato_nao_repete_erro_permanente_do_blob(monkeypatch):
     assert error.value.code == 403 and api.calls == 1 and sleeps == []
 
 
-def test_leitura_da_api_com_erro_nao_e_repetida(monkeypatch):
-    client, api, _, sleeps = _client(monkeypatch, [], api_error=_http(503))
+def test_leitura_da_api_com_erro_permanente_nao_e_repetida(monkeypatch):
+    client, api, _, sleeps = _client(monkeypatch, [], api_error=_http(404))
     with pytest.raises(provenance.GitHubHTTPFailure) as error:
         client.read("repos/VINIClUS/CnesData/actions/runs/1", raw=False)
-    assert error.value.status == 503 and api.calls == 1 and sleeps == []
+    assert error.value.status == 404 and api.calls == 1 and sleeps == []

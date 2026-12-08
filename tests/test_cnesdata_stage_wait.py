@@ -111,6 +111,29 @@ def test_marcador_do_futuro_e_recusado():
         _wait(Api(created=5000), clock=Clock(1020))
 
 
+def test_marcador_criado_durante_o_poll_espera_o_proximo_poll_em_vez_de_recusar():
+    clock = Clock(1020)
+    assert _wait(Api(created=1021), clock=clock) == INDEX
+    assert clock.now == 1025
+
+
+def test_marcador_alem_da_tolerancia_de_um_poll_e_recusado():
+    with pytest.raises(ValueError, match="stage-open marker interval"):
+        _wait(Api(created=1026), clock=Clock(1020))
+
+
+def test_relogio_do_intervalo_e_lido_depois_das_leituras_do_marcador():
+    clock = Clock(1020)
+
+    class Slow(Api):
+        def read(self, path, raw=False):
+            clock.now += 1
+            return super().read(path, raw=raw)
+
+    assert _wait(Slow(created=1022), clock=clock) == INDEX
+    assert clock.now <= 1024
+
+
 def test_sem_marcador_espera_pelo_intervalo_e_falha_fechado_no_teto():
     from tools.cnesdata_delivery import stage_wait
     clock = Clock()

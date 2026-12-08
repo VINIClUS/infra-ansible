@@ -2404,6 +2404,18 @@ def _host_job(api, owner, guard, name=HOST_JOB):
     return job
 
 
+def _host_handoff_zip(api, path, guard):
+    from tools.cnesdata_delivery.provenance import LISTED_DELAYS, GitHubHTTPFailure
+    for delay in (*LISTED_DELAYS, None):
+        try:
+            return api.read(path, raw=True, maximum=HOST_ZIP_LIMIT)
+        except GitHubHTTPFailure as error:
+            if error.status != 404 or delay is None:
+                raise
+        time.sleep(delay)
+        guard.check(20)
+
+
 def _host_handoff_archive(api, owner, job, guard, artifact="cnesdata-host-handoff"):
     run_id = owner["run_id"]
     path = f"repos/{c.REPOSITORY}/actions/runs/{run_id}/artifacts?per_page=100&page=1"
@@ -2416,7 +2428,7 @@ def _host_handoff_archive(api, owner, job, guard, artifact="cnesdata-host-handof
               and c.instant(job["started_at"]) < c.instant(meta["created_at"]) <= c.instant(job["completed_at"]),
               "host handoff artifact identity")
     guard.check(20)
-    archive = api.read(f"repos/{c.REPOSITORY}/actions/artifacts/{meta['id']}/zip", raw=True, maximum=HOST_ZIP_LIMIT)
+    archive = _host_handoff_zip(api, f"repos/{c.REPOSITORY}/actions/artifacts/{meta['id']}/zip", guard)
     guard.check()
     c.require(type(archive) is bytes and len(archive) <= HOST_ZIP_LIMIT and meta["digest"] == "sha256:" + c.sha(archive),
               "host handoff digest")
