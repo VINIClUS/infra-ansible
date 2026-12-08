@@ -92,7 +92,7 @@ def test_prontidao_desiste_no_teto_e_sobe_o_ultimo_erro(monkeypatch):
     with pytest.raises(urllib.error.URLError):
         g.HostDriver.health(driver(g))
     assert sum(clock.slept) <= g.HEALTH_POLL_SECONDS
-    assert opener.calls == g.HEALTH_POLL_SECONDS // g.HEALTH_RETRY_SECONDS + 1
+    assert opener.calls == g.HEALTH_POLL_SECONDS // g.HEALTH_RETRY_SECONDS
 
 
 def test_prontidao_com_corpo_errado_falha_no_teto(monkeypatch):
@@ -115,3 +115,44 @@ def test_janela_vencida_nao_e_engolida_pela_espera(monkeypatch):
     with pytest.raises(ValueError, match="window expired"):
         g.HostDriver.health(driver(g, tick))
     assert opener.calls == 1
+
+
+class SlowOpener(Opener):
+    def __init__(self, outcomes, clock, seconds):
+        super().__init__(outcomes)
+        self.clock, self.seconds, self.timeouts = clock, seconds, []
+
+    def open(self, *_a, timeout=None, **_kw):
+        self.timeouts.append(timeout)
+        self.clock.now += min(self.seconds, timeout)
+        return super().open()
+
+
+def slow(monkeypatch, g, outcomes, seconds):
+    clock = FakeTime()
+    opener = SlowOpener(outcomes, clock, seconds)
+    monkeypatch.setattr(g.urllib.request, "build_opener", lambda *_: opener)
+    monkeypatch.setattr(g.time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(g.time, "sleep", clock.sleep)
+    return opener, clock
+
+
+def test_cada_tentativa_lenta_cabe_no_que_resta_do_teto(monkeypatch):
+    g = runtime()
+    opener, clock = slow(monkeypatch, g, [refused()], 19)
+    with pytest.raises(Exception):
+        g.HostDriver.health(driver(g))
+    assert clock.now - 1000.0 <= g.HEALTH_POLL_SECONDS
+    assert all(0 < t <= 20 for t in opener.timeouts)
+
+
+def test_sucesso_depois_do_teto_e_recusado(monkeypatch):
+    g = runtime()
+    outcomes = [refused()] * 4 + [READY]
+    opener, clock = slow(monkeypatch, g, outcomes, 19)
+    try:
+        g.HostDriver.health(driver(g))
+    except Exception:
+        pass
+    else:
+        assert clock.now - 1000.0 <= g.HEALTH_POLL_SECONDS

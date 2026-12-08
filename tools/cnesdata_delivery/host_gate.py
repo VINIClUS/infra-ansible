@@ -3168,27 +3168,30 @@ class HostDriver:
         deadline = time.monotonic() + HEALTH_POLL_SECONDS
         while True:
             self.watchdog.tick()
+            remaining = deadline - time.monotonic()
+            require(remaining > 0, "readiness poll budget")
             try:
-                raw = HostDriver._health_once(self, url)
+                raw = HostDriver._health_once(self, url, min(20.0, remaining))
+                require(time.monotonic() <= deadline, "readiness poll budget")
             except Exception:  # noqa: BLE001 -- bounded poll; the last error is re-raised
-                if time.monotonic() + HEALTH_RETRY_SECONDS > deadline:
+                if time.monotonic() + HEALTH_RETRY_SECONDS >= deadline:
                     raise
                 time.sleep(HEALTH_RETRY_SECONDS)
                 continue
             self.watchdog.tick()
             return raw
 
-    def _health_once(self, url):
+    def _health_once(self, url, timeout=20.0):
         start = time.monotonic()
 
         class NoRedirect(urllib.request.HTTPRedirectHandler):
             def redirect_request(self, req, fp, code, msg, headers, newurl):
                 return None
 
-        with urllib.request.build_opener(NoRedirect).open(url, timeout=20) as response:
+        with urllib.request.build_opener(NoRedirect).open(url, timeout=timeout) as response:
             require(response.status == 200, "health response")
             raw = response.read(65537)
-        require(len(raw) <= 65536 and time.monotonic() - start <= 20, "health bound")
+        require(len(raw) <= 65536 and time.monotonic() - start <= timeout, "health bound")
         # Expected authenticated readiness bytes are part of the exact config.
         # Merely receiving HTTP 200 is insufficient to prove auth/AWS readiness.
         require(
