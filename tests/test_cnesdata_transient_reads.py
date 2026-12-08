@@ -68,7 +68,7 @@ def test_poll_do_stage_wait_trata_503_da_api_como_poll_perdido():
 def _archive():
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as archive:
-        archive.writestr("index.json", b"{}")
+        archive.writestr(zipfile.ZipInfo("index.json", date_time=(2026, 1, 1, 0, 0, 0)), b"{}")
     return buffer.getvalue()
 
 

@@ -23,7 +23,7 @@ WINDOWS = {"stages": {"phase-b": 360, "api": 180, "static": 180, "unit": 120, "p
 def _zip(index):
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as archive:
-        archive.writestr("index.json", c.canonical(index))
+        archive.writestr(zipfile.ZipInfo("index.json", date_time=(2026, 1, 1, 0, 0, 0)), c.canonical(index))
     return buffer.getvalue()
 
 
@@ -300,3 +300,10 @@ def test_marcador_de_estagio_sem_primeiro_job_externo_nao_e_publicado(monkeypatc
     with pytest.raises(ValueError, match="stage_wait=stage"):
         publish()
     assert uploads.calls == []
+
+
+def test_zip_do_dublê_e_deterministico_entre_segundos(monkeypatch):
+    import time as _time
+    first = _zip(INDEX)
+    monkeypatch.setattr(_time, "localtime", lambda *a: _time.struct_time((2030, 6, 6, 6, 6, 6, 0, 157, 0)))
+    assert _zip(INDEX) == first
