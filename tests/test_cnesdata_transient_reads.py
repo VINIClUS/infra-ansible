@@ -264,8 +264,8 @@ def test_keeper_registra_o_tick_entre_tentativas_no_leitor_interno():
     import inspect
     from tools.cnesdata_delivery import application_gate
     source = inspect.getsource(application_gate)
-    assert 'getattr(api, "_inner", api).between_retries = getattr(keeper, "tick", None)' in source
-    assert callable(application_gate.Keeper.tick)
+    assert 'getattr(api, "_inner", api).between_retries = getattr(keeper, "retry_tick", None)' in source
+    assert callable(application_gate.Keeper.retry_tick)
 
 
 def test_leitura_listada_roda_a_guarda_do_keeper_registrada_no_leitor(monkeypatch):
@@ -293,3 +293,24 @@ def test_leitura_listada_roda_a_guarda_do_keeper_registrada_no_leitor(monkeypatc
 
     assert provenance.read_listed(Wrapper(Inner()), RUNS) == {"ok": True}
     assert len(ticks) == 4
+
+
+def test_tick_das_tentativas_e_inerte_depois_de_liberar_o_lease():
+    from types import SimpleNamespace
+    from tools.cnesdata_delivery import application_gate
+
+    def boom():
+        raise ValueError("foreign/expired lease")
+
+    application_gate.Keeper.retry_tick(SimpleNamespace(released=True, tick=boom))
+    ticks = []
+    application_gate.Keeper.retry_tick(SimpleNamespace(released=False, tick=lambda: ticks.append(1)))
+    assert ticks == [1]
+
+
+def test_keeper_marca_liberado_logo_depois_de_liberar_o_lease():
+    import inspect
+    from tools.cnesdata_delivery import application_gate
+    source = inspect.getsource(application_gate.Keeper.finish)
+    assert "self.lease.release(digest)\n            self.released = True" in source
+    assert "self.released = False" in inspect.getsource(application_gate.Keeper.__init__)
