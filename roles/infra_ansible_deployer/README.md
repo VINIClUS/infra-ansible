@@ -1,14 +1,19 @@
 # infra_ansible_deployer
 
 Installs the root-owned boundary used by the unprivileged production GitHub
-Actions runner. The runner can pass one candidate SHA to
-`/usr/local/sbin/infra-ansible-deploy`; it cannot choose an inventory,
-playbook, host limit, tag, secret path, required secret, or rollback action.
-The command-scoped sudo policy forbids caller environment preservation, sets a
-fixed secure path, and uses a full-string SHA regular expression. Sudo dispatch
-is still not treated as validation. The Python boundary accepts exactly one
-lowercase 40-character SHA and independently requires it to equal both the
-public GitHub `main` ref and a clean root-owned checkout.
+Actions runner. The runner passes exactly two candidate SHAs to
+`/usr/local/sbin/infra-ansible-deploy`: the public infra-ansible commit and the
+private inventory commit. It cannot choose an inventory path, playbook, host
+limit, tag, secret path, required secret, or rollback action. The
+command-scoped sudo policy forbids caller environment preservation, sets a
+fixed secure path, and uses a full-string regular expression for the two SHAs.
+Sudo dispatch is still not treated as validation. The Python boundary accepts
+exactly two lowercase 40-character SHAs. It independently requires the first to
+equal both the public GitHub `main` ref and a clean root-owned checkout, and
+the second to equal the freshly fetched private inventory `main` and a clean
+checkout of that exact commit. The inventory is never checked out by branch
+name, so a deploy runs only the inventory commit named in its dispatch and
+fails closed if inventory `main` moved since.
 
 PowerShell 7.6.3 is installed from its exact upstream release archive with a
 pinned SHA-256 checksum. This keeps the role installable on stock Debian
@@ -28,8 +33,8 @@ mode-0600 root files, and all secret-bearing tasks use `no_log`.
 
 At deployment time the boundary locks the mode-0600 regular file
 `/run/infra-ansible/deploy.lock` inside a root-only mode-0700 runtime
-directory, validates public `main`, updates private
-inventory `main`, runs both private inventory validators, installs the shared
+directory, validates public `main`, checks out the requested private
+inventory commit, runs both private inventory validators, installs the shared
 core collection, records its exact commit, and then runs only the fixed
 controller, edge, and Cloudflare Access sequence.
 

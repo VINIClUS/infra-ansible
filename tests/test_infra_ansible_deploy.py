@@ -47,11 +47,20 @@ def test_rejects_untrusted_request(requested, main, checkout, dirty):
 @pytest.mark.parametrize(
     "arguments",
     [
-        ["main"],
-        [SHA, "--inventory", "/tmp/hosts.yml"],
-        [SHA, "--limit", "all"],
-        [SHA, "--tags", "all"],
-        [SHA, "unexpected"],
+        ["main", INVENTORY_SHA],
+        [SHA],
+        [SHA, "origin/main"],
+        [SHA, "main"],
+        [SHA, INVENTORY_SHA.upper()],
+        [SHA, INVENTORY_SHA[:39]],
+        [SHA, INVENTORY_SHA, "--inventory", "/tmp/hosts.yml"],
+        [SHA, INVENTORY_SHA, "--limit", "all"],
+        [SHA, INVENTORY_SHA, "--tags", "all"],
+        [SHA, INVENTORY_SHA, "unexpected"],
+        [SHA, INVENTORY_SHA, OTHER_SHA],
+        # sudo matches the arguments as one space-joined string, so it lets this
+        # single argument through; the boundary must still refuse it.
+        [f"{SHA} {INVENTORY_SHA}"],
         [],
     ],
 )
@@ -60,11 +69,18 @@ def test_cli_rejects_alternate_execution_inputs_and_unexpected_arguments(argumen
         deploy.parse_args(arguments)
 
 
-def test_cli_accepts_exactly_one_sha():
-    assert deploy.parse_args([SHA]).requested_sha == SHA
+def test_cli_accepts_exactly_the_public_and_inventory_shas():
+    arguments = deploy.parse_args([SHA, INVENTORY_SHA])
+
+    assert arguments.requested_sha == SHA
+    assert arguments.inventory_sha == INVENTORY_SHA
 
 
-def test_invalid_sha_is_rejected_before_lock_or_network(monkeypatch):
+@pytest.mark.parametrize(
+    ("requested", "inventory"),
+    [("main", INVENTORY_SHA), (SHA, "origin/main"), (SHA, INVENTORY_SHA.upper())],
+)
+def test_invalid_sha_is_rejected_before_lock_or_network(monkeypatch, requested, inventory):
     def forbidden_lock(*_args, **_kwargs):
         raise AssertionError("lock must not be attempted")
 
@@ -73,7 +89,9 @@ def test_invalid_sha_is_rejected_before_lock_or_network(monkeypatch):
 
     monkeypatch.setattr(deploy, "deployment_lock", forbidden_lock)
     with pytest.raises(ValueError, match="40 lowercase hex"):
-        deploy.deploy_requested_sha("main", open_url=forbidden_network, base_env={})
+        deploy.deploy_requested_sha(
+            requested, inventory, open_url=forbidden_network, base_env={}
+        )
 
 
 def test_public_main_response_requires_an_exact_sha():
@@ -144,7 +162,9 @@ def test_main_ref_request_ignores_inherited_proxy_ca_and_path(monkeypatch):
     )
 
     with pytest.raises(RuntimeError, match="stop"):
-        deploy.deploy_requested_sha(SHA, open_url=open_url, base_env=inherited)
+        deploy.deploy_requested_sha(
+            SHA, INVENTORY_SHA, open_url=open_url, base_env=inherited
+        )
 
     assert observed["PATH"] == "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin"
     for variable in (
@@ -319,16 +339,96 @@ def test_external_health_secrets_are_allowlisted_and_only_enter_child_env(
     assert '"User-Agent": "infra-ansible-deploy/1"' in health_program
 
 
-def test_inventory_is_updated_and_validated_before_it_is_recorded():
-    calls = []
-    outputs = iter(["", "", INVENTORY_SHA, "", "", "{}"])
+INVENTORY_MAIN_COMMAND = [
+    "git", "-C", deploy.INVENTORY_REPO_ROOT,
+    "rev-parse", "--verify", "refs/remotes/origin/main^{commit}",
+]
+INVENTORY_CHECKOUT_COMMAND = [
+    "git", "-C", deploy.INVENTORY_REPO_ROOT, "checkout", "--detach", INVENTORY_SHA,
+]
 
+
+def fake_inventory_git(calls, *, main=INVENTORY_SHA, head=INVENTORY_SHA, status=""):
     def fake_run(command, **kwargs):
         calls.append((command, kwargs))
-        return subprocess.CompletedProcess(command, 0, stdout=next(outputs), stderr="")
+        if command == INVENTORY_MAIN_COMMAND:
+            stdout = main
+        elif command[3:] == ["rev-parse", "HEAD"]:
+            stdout = head
+        elif command[3:] == ["status", "--porcelain"]:
+            stdout = status
+        elif command[0] == "ansible-inventory":
+            stdout = "{}"
+        else:
+            stdout = ""
+        return subprocess.CompletedProcess(command, 0, stdout=stdout, stderr="")
+
+    return fake_run
+
+
+def test_inventory_request_accepts_only_a_clean_checkout_of_current_main():
+    deploy.validate_inventory_request(INVENTORY_SHA, INVENTORY_SHA, INVENTORY_SHA, False)
+
+
+@pytest.mark.parametrize(
+    ("requested", "main", "checkout", "dirty", "message"),
+    [
+        ("origin/main", INVENTORY_SHA, INVENTORY_SHA, False, "40 lowercase hex"),
+        (INVENTORY_SHA, "origin/main", INVENTORY_SHA, False, "inventory main"),
+        (INVENTORY_SHA, INVENTORY_SHA, "", False, "exact SHA"),
+        (INVENTORY_SHA, OTHER_SHA, INVENTORY_SHA, False, "not the current inventory main"),
+        (INVENTORY_SHA, INVENTORY_SHA, OTHER_SHA, False, "does not match"),
+        (INVENTORY_SHA, INVENTORY_SHA, INVENTORY_SHA, True, "dirty"),
+    ],
+)
+def test_inventory_request_rejects_untrusted_state(requested, main, checkout, dirty, message):
+    with pytest.raises(ValueError, match=message):
+        deploy.validate_inventory_request(requested, main, checkout, dirty)
+
+
+def test_malformed_inventory_sha_is_rejected_before_any_git_subprocess():
+    calls = []
+
+    with pytest.raises(ValueError, match="40 lowercase hex"):
+        deploy.prepare_private_inventory("origin/main", fake_inventory_git(calls), {})
+
+    assert calls == []
+
+
+def test_inventory_behind_or_ahead_of_main_is_refused_before_checkout():
+    calls = []
+
+    with pytest.raises(ValueError, match="not the current inventory main"):
+        deploy.prepare_private_inventory(
+            INVENTORY_SHA, fake_inventory_git(calls, main=OTHER_SHA), {}
+        )
+
+    flattened = [call[0] for call in calls]
+    assert INVENTORY_MAIN_COMMAND in flattened
+    assert not any("checkout" in command for command in flattened)
+
+
+@pytest.mark.parametrize(
+    ("head", "status", "message"),
+    [(OTHER_SHA, "", "does not match"), (INVENTORY_SHA, " M hosts.yml", "dirty")],
+)
+def test_inventory_checkout_must_be_the_clean_requested_commit(head, status, message):
+    calls = []
+
+    with pytest.raises(ValueError, match=message):
+        deploy.prepare_private_inventory(
+            INVENTORY_SHA, fake_inventory_git(calls, head=head, status=status), {}
+        )
+
+    assert not any(call[0][0] in {"pwsh", "ansible-inventory"} for call in calls)
+
+
+def test_inventory_is_updated_and_validated_before_it_is_recorded():
+    calls = []
 
     inventory_sha = deploy.prepare_private_inventory(
-        fake_run,
+        INVENTORY_SHA,
+        fake_inventory_git(calls),
         {"PATH": "/usr/bin"},
         vault_password_file="/etc/infra-ansible-deploy/vault-pass",
     )
@@ -336,7 +436,10 @@ def test_inventory_is_updated_and_validated_before_it_is_recorded():
     assert inventory_sha == INVENTORY_SHA
     flattened = [call[0] for call in calls]
     assert flattened[0][:4] == ["git", "-C", deploy.INVENTORY_REPO_ROOT, "fetch"]
-    assert ["git", "-C", deploy.INVENTORY_REPO_ROOT, "checkout", "--detach", "origin/main"] in flattened
+    assert flattened.index(INVENTORY_MAIN_COMMAND) < flattened.index(
+        INVENTORY_CHECKOUT_COMMAND
+    )
+    assert not any("origin/main" in command for command in flattened)
     validator_command = ["pwsh", "-NoProfile", "-File", deploy.INVENTORY_VALIDATOR]
     inventory_command = [
         "ansible-inventory",
@@ -472,7 +575,9 @@ def test_role_installs_only_the_narrow_root_boundary():
 
     assert "Defaults!/usr/local/sbin/infra-ansible-deploy secure_path=" in sudoers
     assert "NOPASSWD:NOSETENV:" in sudoers
-    assert "/usr/local/sbin/infra-ansible-deploy ^[0-9a-f]{40}$" in sudoers
+    assert (
+        "/usr/local/sbin/infra-ansible-deploy ^[0-9a-f]{40} [0-9a-f]{40}$" in sudoers
+    )
     assert "NOPASSWD: ALL" not in tasks + sudoers
     assert "path: /run/infra-ansible" in tasks
     assert 'mode: "0700"' in tasks
@@ -802,9 +907,12 @@ def deploy_flow(monkeypatch, events, core_error=None):
     monkeypatch.setattr(deploy, "deployment_lock", unlocked)
     monkeypatch.setattr(deploy, "fetch_public_main_sha", lambda *_a, **_k: SHA)
     monkeypatch.setattr(deploy, "prepare_public_checkout", lambda *_a, **_k: (SHA, False))
-    monkeypatch.setattr(
-        deploy, "prepare_private_inventory", lambda *_a, **_k: events.append("inventory") or INVENTORY_SHA
-    )
+    def inventory(requested_inventory_sha, *_args, **_kwargs):
+        events.append("inventory")
+        assert requested_inventory_sha == INVENTORY_SHA
+        return requested_inventory_sha
+
+    monkeypatch.setattr(deploy, "prepare_private_inventory", inventory)
     monkeypatch.setattr(deploy, "prepare_collections", core)
     monkeypatch.setattr(deploy, "record_inventory_state", lambda *_a, **_k: events.append("record"))
     monkeypatch.setattr(deploy, "execute_fixed_sequence", lambda *_a, **_k: events.append("playbooks"))
@@ -814,7 +922,7 @@ def test_core_is_installed_after_inventory_validation_and_before_any_playbook(mo
     events = []
     deploy_flow(monkeypatch, events)
 
-    deploy.deploy_requested_sha(SHA, base_env={})
+    deploy.deploy_requested_sha(SHA, INVENTORY_SHA, base_env={})
 
     assert events == ["inventory", "core", "record", "playbooks"]
 
@@ -824,6 +932,6 @@ def test_core_failure_stops_before_state_and_playbooks(monkeypatch):
     deploy_flow(monkeypatch, events, core_error=ValueError("core tag 1.0.0 moved"))
 
     with pytest.raises(ValueError, match="moved"):
-        deploy.deploy_requested_sha(SHA, base_env={})
+        deploy.deploy_requested_sha(SHA, INVENTORY_SHA, base_env={})
 
     assert events == ["inventory", "core"]

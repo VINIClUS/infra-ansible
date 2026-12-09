@@ -35,11 +35,22 @@ O input é opcional e tem default `false`; uma chamada manual sem opt-in apenas 
 PRs, inclusive de forks, nunca habilitam o runner self-hosted desse job.
 
 Para uma execução de Produção autorizada separadamente, abrir Actions →
-Validate and deploy → Run workflow, selecionar a branch `main` e marcar
-`deploy_production`. Validate precisa concluir com sucesso nessa mesma execução
-antes do deploy. A capacidade manual conserva o manifest validado e sua conferência
-contra `GITHUB_SHA`, environment `production`, concurrency `ansible-production`
-sem cancelamento e o comando restrito `sudo /usr/local/sbin/infra-ansible-deploy`.
+Validate and deploy → Run workflow, selecionar a branch `main`, marcar
+`deploy_production` e informar em `inventory_sha` o SHA exato do `main` atual do
+`infra-ansible-inventory`. Pela CLI:
+
+```sh
+gh workflow run pipeline.yml --ref main -f deploy_production=true \
+  -f inventory_sha="$(gh api repos/VINIClUS/infra-ansible-inventory/commits/main --jq .sha)"
+```
+
+Validate precisa concluir com sucesso nessa mesma execução antes do deploy. O job
+de deploy falha antes do `sudo` se `inventory_sha` não tiver 40 hex minúsculos, e
+o boundary recusa um SHA que não seja o `main` atual do inventário. A capacidade
+manual conserva o manifest validado e sua conferência contra `GITHUB_SHA`,
+environment `production`, concurrency `ansible-production` sem cancelamento e o
+comando restrito `sudo /usr/local/sbin/infra-ansible-deploy "$GITHUB_SHA"
+"$INVENTORY_SHA"`.
 O booleano usa o contexto `inputs`, que preserva o tipo, conforme a
 [documentação oficial do GitHub](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#onworkflow_dispatchinputs).
 

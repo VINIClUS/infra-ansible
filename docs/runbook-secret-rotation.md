@@ -21,8 +21,9 @@ ansible-vault edit --vault-password-file vault/.vault-pass \
 git add inventories/prod/group_vars/<group>/vault.yml
 git commit -m "chore(vault): rotate <name>"
 git push
-# trigger a normal deploy (sudo infra-ansible-deploy <sha> on the controller,
-# or let CI do it on the next push to infra-ansible main)
+# trigger a normal deploy: dispatch pipeline.yml on infra-ansible main with
+# deploy_production=true and inventory_sha=<the inventory main SHA you just
+# pushed>; the controller runs sudo infra-ansible-deploy <infra-sha> <inventory-sha>
 ```
 
 `ansible-vault edit` decrypts to a temp file, opens `$EDITOR`, and

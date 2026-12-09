@@ -45,7 +45,16 @@ def test_workflow_has_pr_main_push_and_explicit_manual_triggers():
                     "type": "boolean",
                     "required": False,
                     "default": False,
-                }
+                },
+                "inventory_sha": {
+                    "description": (
+                        "Exact 40-hex SHA of the current infra-ansible-inventory main "
+                        "to deploy with"
+                    ),
+                    "type": "string",
+                    "required": False,
+                    "default": "",
+                },
             }
         },
     }
@@ -176,8 +185,25 @@ def test_deploy_verifies_same_workflow_manifest_then_invokes_only_fixed_wrapper(
         if line.strip().startswith("sudo ")
     ]
     assert sudo_commands == [
-        'sudo /usr/local/sbin/infra-ansible-deploy "$GITHUB_SHA"'
+        'sudo /usr/local/sbin/infra-ansible-deploy "$GITHUB_SHA" "$INVENTORY_SHA"'
     ]
+
+
+def test_deploy_fails_fast_unless_the_inventory_sha_is_exact():
+    deploy = load_workflow()["jobs"]["deploy"]
+    names = [step.get("name") for step in deploy["steps"]]
+    check = step_named(deploy, "Require an exact inventory SHA")
+
+    assert deploy["env"] == {"INVENTORY_SHA": "${{ inputs.inventory_sha }}"}
+    assert "if" not in check
+    assert '[[ ! "${INVENTORY_SHA}" =~ ^[0-9a-f]{40}$ ]]' in check["run"]
+    assert "exit 1" in check["run"]
+    assert names.index("Require an exact inventory SHA") < names.index(
+        "Deploy the validated revision"
+    )
+    # The input reaches the shell only through the environment.
+    for step in deploy["steps"]:
+        assert "inputs." not in step.get("run", "")
 
 
 def test_userns_permission_preparation_is_only_in_hosted_validation_before_native_tools():
@@ -237,6 +263,7 @@ DEPLOY_LITERAL = {
     "runs-on": ["self-hosted", "linux", "x64", "ansible-prod"],
     "environment": "production",
     "concurrency": {"group": "ansible-production", "cancel-in-progress": False},
+    "env": {"INVENTORY_SHA": "${{ inputs.inventory_sha }}"},
     "steps": [
         {
             "name": "Download the validated release manifest",
@@ -260,9 +287,20 @@ DEPLOY_LITERAL = {
             ),
         },
         {
+            "name": "Require an exact inventory SHA",
+            "shell": "bash",
+            "run": (
+                'if [[ ! "${INVENTORY_SHA}" =~ ^[0-9a-f]{40}$ ]]; then\n'
+                '  echo "inventory_sha must be the exact 40-hex SHA of'
+                ' infra-ansible-inventory main" >&2\n'
+                "  exit 1\n"
+                "fi\n"
+            ),
+        },
+        {
             "name": "Deploy the validated revision",
             "shell": "bash",
-            "run": 'sudo /usr/local/sbin/infra-ansible-deploy "$GITHUB_SHA"',
+            "run": 'sudo /usr/local/sbin/infra-ansible-deploy "$GITHUB_SHA" "$INVENTORY_SHA"',
         },
     ],
 }
