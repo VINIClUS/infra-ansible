@@ -50,6 +50,54 @@ def test_bootstrap_orchestrates_controller_edge_and_access_as_separate_plays():
     )
 
 
+CONTROLLER_RUNNER_LABELS = [
+    "ansible-prod",
+    "linux",
+    "{{ github_actions_runner_architecture }}",
+]
+
+
+def controller_runner_vars() -> dict:
+    controller = load_playbook("playbooks/bootstrap-ansible-controller.yml")[0]
+    runner = next(
+        item
+        for item in controller["roles"]
+        if item["role"] == "viniclus.infra_core.github_actions_runner"
+    )
+    return runner["vars"]
+
+
+def test_controller_declares_its_own_runner_identity():
+    # The core role has no default registration target since infra_core 3.0.0:
+    # this repository owns where its controller runner registers and its labels.
+    runner_vars = controller_runner_vars()
+
+    assert runner_vars == {
+        "github_actions_runner_repository_url": "https://github.com/VINIClUS/infra-ansible",
+        "github_actions_runner_labels": CONTROLLER_RUNNER_LABELS,
+    }
+
+
+def test_self_hosted_jobs_select_only_labels_the_controller_runner_registers():
+    # The deployer asserts an x86_64 controller, so the architecture label is x64.
+    registered = {
+        "self-hosted",
+        *(
+            label.replace("{{ github_actions_runner_architecture }}", "x64")
+            for label in controller_runner_vars()["github_actions_runner_labels"]
+        ),
+    }
+    self_hosted = []
+    for workflow in sorted((ROOT / ".github/workflows").glob("*.yml")):
+        for name, job in (yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]).items():
+            labels = job.get("runs-on")
+            if isinstance(labels, list) and "self-hosted" in labels:
+                self_hosted.append((workflow.name, name))
+                assert set(labels) <= registered, (workflow.name, name, labels)
+
+    assert ("pipeline.yml", "deploy") in self_hosted
+
+
 def test_deploy_is_one_controller_play_with_only_reconciliation_roles():
     plays = load_playbook("playbooks/deploy-ansible-controller.yml")
 

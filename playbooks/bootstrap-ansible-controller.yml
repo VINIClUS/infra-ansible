@@ -16,8 +16,16 @@
       tags: [common_base]
     - role: viniclus.infra_core.ssh_hardening
       tags: [ssh_hardening]
+    # infra_core has no default registration target: this repository owns its
+    # controller runner, and pipeline.yml selects it by the ansible-prod label.
     - role: viniclus.infra_core.github_actions_runner
       tags: [github_actions_runner]
+      vars:
+        github_actions_runner_repository_url: https://github.com/VINIClUS/infra-ansible
+        github_actions_runner_labels:
+          - ansible-prod
+          - linux
+          - "{{ github_actions_runner_architecture }}"
     - role: infra_ansible_deployer
       tags: [infra_ansible_deployer]
     - role: semaphore_controller

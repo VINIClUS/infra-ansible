@@ -13,4 +13,4 @@ collections:
   # the controller deploy installs exactly this tag and refuses a moved one.
   - name: https://github.com/VINIClUS/infra-ansible-core.git
     type: git
-    version: 2.0.0
+    version: 3.0.0
