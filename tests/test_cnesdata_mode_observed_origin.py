@@ -113,11 +113,8 @@ def test_observed_e_so_do_unit_observe(monkeypatch, operation):
 
 
 STEPPED = r'''
-class Binding:
-    def __init__(self, **fields):
-        self.__dict__.update(fields)
 def execute_shared_operation(operation, request, context):
-    observed = context.dispatch_unit(Binding(**FIELDS))
+    observed = context.dispatch_unit(json.dumps(FIELDS, sort_keys=True, separators=(',', ':')))
     context.observe('unit-execution', canonical(observed['execution']))
     for task in observed['tasks']:
         context.observe('unit-task', canonical(task))

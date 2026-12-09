@@ -7,11 +7,8 @@ from tools.cnesdata_delivery import application_gate as ag
 from tools.cnesdata_delivery import contract as c
 
 DISPATCH = r'''
-class Binding:
-    def __init__(self, **fields):
-        self.__dict__.update(fields)
 def execute_shared_operation(operation, request, context):
-    observed = context.dispatch_unit(Binding(**FIELDS))
+    observed = context.dispatch_unit(json.dumps(FIELDS, sort_keys=True, separators=(',', ':')))
     return canonical({'status': observed['execution']['status'], 'tasks': observed['tasks'],
                       'outputs': observed['outputs'], 'keys': sorted(observed)})
 '''
@@ -44,8 +41,8 @@ def test_filho_real_com_binding_de_outro_run_recusa_no_keeper_sem_chamada(tmp_pa
                                    {"execution": {}, "failures": [], "outputs": [], "tasks": [], "x": 1}],
                          ids=["dois-campos", "tres-campos", "cinco-campos"])
 def test_filho_recusa_resposta_do_dispatch_fora_do_contrato(tmp_path, monkeypatch, reply):
-    binding = ("__import__('types').SimpleNamespace(tenant_id='t', run_ids=('r',), owner_sha256='o', record_sha256='s', "
-               "phase='unit', context_kind='promotion')")
+    binding = ("json.dumps({'tenant_id': 't', 'run_ids': ['r'], 'owner_sha256': 'o', 'record_sha256': 's', "
+               "'phase': 'unit', 'context_kind': 'promotion'})")
     product, source, manifest = _product(tmp_path, CATCH.replace("CALL", f"context.dispatch_unit({binding})"))
     journal, _ = _seed_broker(monkeypatch, source)
     _forged(monkeypatch, {"dispatch-unit": reply})
