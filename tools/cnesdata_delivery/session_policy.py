@@ -212,7 +212,9 @@ def mode_session_policy(operation, *, resources, owner_sha256, deadline):
     statements = (_mode_unit_start(resources, owner_sha256) if operation == "unit-start"
                   else _mode_dynamodb(operation, resources, owner_sha256))
     if step == "seed":
-        statements.append(_mode_allow(["s3:PutObject", "s3:GetObject"], _mode_objects(resources, "raw_object_keys")))
+        statements.append(_mode_allow(["s3:PutObject", "s3:GetObject"],
+                                      [resources["data_bucket_arn"] + "/" + key
+                                       for key in mode_seed_raw_keys(phase, resources, owner_sha256)]))
     elif step == "start":
         statements += _mode_start(phase, resources)
     else:
@@ -268,6 +270,28 @@ def _mode_allow(actions, resource, condition=None):
 
 def _mode_objects(resources, field):
     return [resources["data_bucket_arn"] + "/" + key for key in resources["scope"][field]]
+
+
+def mode_seed_raw_keys(phase, resources, owner):
+    """The raw objects one seed phase writes: the scope's raw_object_keys partitioned by the run each key names.
+
+    A key names a run when one of its path segments is the run id or ends with "-" + run id (CnesData
+    scripts/promotion/mode_scope.py builds one seed per phase, its snapshot segment ending with the phase's last run).
+    Every key names runs of exactly one seed phase, and each phase owns at least one key, or nothing is granted.
+    Raises: ValueError before any STS call.
+    """
+    owners = {}
+    for mode, prefixes in MODE_SEED_RUN_PREFIXES.items():
+        for prefix in prefixes:
+            owners[f"{prefix}-{owner[:16]}"] = mode
+    partition = {mode: [] for mode in MODE_SEED_RUN_PREFIXES}
+    for key in resources["scope"]["raw_object_keys"]:
+        named = {mode for run, mode in owners.items()
+                 if any(segment == run or segment.endswith("-" + run) for segment in key.split("/"))}
+        c.require(len(named) == 1, "mode seed raw keys")
+        partition[named.pop()].append(key)
+    c.require(phase in partition and all(partition.values()), "mode seed raw keys")
+    return partition[phase]
 
 
 def _mode_runs(operation, resources, owner):

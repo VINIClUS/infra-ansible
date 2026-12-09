@@ -1112,7 +1112,7 @@ _MODE_BODY_LIMIT = 256 * 1024
 
 
 def _mode_call_scope(governance, journal, session):
-    from tools.cnesdata_delivery.session_policy import MODE_SEED_RUN_PREFIXES
+    from tools.cnesdata_delivery.session_policy import MODE_SEED_RUN_PREFIXES, mode_seed_raw_keys
     resources, operation = session.scope["resources"], journal._request["operation"]
     owner, phase = journal._request["owner"]["owner_sha256"], lc.MODE_SESSION_OPERATIONS[operation][3]
     names = {f"{prefix}-{owner[:16]}" for prefix in MODE_SEED_RUN_PREFIXES.get(phase, ())}
@@ -1121,7 +1121,8 @@ def _mode_call_scope(governance, journal, session):
     started = operation in ("recovery-start", "audit-start")
     return {"account": governance["account_id"], "table": resources["table_arn"].rsplit("/", 1)[1],
             "bucket": resources["data_bucket_arn"].removeprefix("arn:aws:s3:::"),
-            "raw_keys": list(resources["scope"]["raw_object_keys"]), "resources": resources,
+            "raw_keys": mode_seed_raw_keys(phase, resources, owner) if operation.endswith("-seed") else [],
+            "resources": resources,
             "binding": binding if operation.endswith("-seed") else None,
             "readbacks": c.loads(journal._inputs["readbacks"], canonical=True) if started else None,
             "record": json.loads(journal._inputs["record"]) if started else None, "launches": 0, "launched": []}

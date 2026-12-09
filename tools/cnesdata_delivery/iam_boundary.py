@@ -347,7 +347,7 @@ def _mode_leading(key):
 
 
 def _mode_targets(scope):
-    from tools.cnesdata_delivery.session_policy import MODE_SEED_RUN_PREFIXES
+    from tools.cnesdata_delivery.session_policy import MODE_SEED_RUN_PREFIXES, mode_seed_raw_keys
     resources, owner = scope["resources"], scope["owner_sha256"]
     tenant = "TENANT#" + resources["scope"]["tenant_id"].encode().hex()
     runs = {}
@@ -357,7 +357,7 @@ def _mode_targets(scope):
         runs[mode] = tenant + "#RUN#" + found[0].encode().hex()
     data, tasks = resources["data_bucket_arn"], resources["cluster_arn"].replace(":cluster/", ":task/")
     return {"resources": resources, "tenant": tenant, "runs": runs,
-            "raw": data + "/" + resources["scope"]["raw_object_keys"][0],
+            "raw": {mode: data + "/" + mode_seed_raw_keys(mode, resources, owner)[0] for mode in MODE_SEED_RUN_PREFIXES},
             "output": data + "/" + resources["scope"]["output_object_keys"][0],
             "audit": resources["audit_bucket_arn"] + "/" + (resources["scope"]["audit_object_keys"] or ["probe"])[0],
             "task": tasks + "/" + "0" * 32, "foreign_task": tasks + "-foreign/" + "0" * 32,
@@ -368,7 +368,7 @@ def _mode_targets(scope):
 def _mode_seed_specs(targets, own, other):
     table, tenant = targets["resources"]["table_arn"], targets["tenant"]
     return {"put-tenant": (table, _mode_leading(tenant), True), "put-own-run": (table, _mode_leading(targets["runs"][own]), True),
-            "put-raw": (targets["raw"], {}, True),
+            "put-raw": (targets["raw"][own], {}, True),
             "put-foreign-tenant": (table, _mode_leading("TENANT#" + "prod-canary-foreign".encode().hex()), False),
             "put-other-mode-run": (table, _mode_leading(targets["runs"][other]), False),
             "get-fence": (table, _mode_leading("ENV#prod#FENCE"), False), "put-output": (targets["output"], {}, False)}

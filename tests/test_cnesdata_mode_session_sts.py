@@ -115,9 +115,9 @@ def _case(monkeypatch, operation="recovery-start", mutation=None, source=None):
     resources = RESOURCES
     if mutation == "policy-limit":
         resources = copy.deepcopy(RESOURCES)
-        prefix = resources["scope"]["raw_object_keys"][0].rsplit("/", 1)[0]
+        prefix = next(key for key in resources["scope"]["raw_object_keys"] if "/recovery-a-" in key).rsplit("/", 1)[0]
         resources["scope"]["raw_object_keys"] = sorted(resources["scope"]["raw_object_keys"]
-                                                       + [f"{prefix}/extra-{index}.parquet" for index in range(8)])
+                                                       + [f"{prefix}/zz-extra-{index}.parquet" for index in range(12)])
     managed = OPS_MANAGED
     if mutation == "managed-expired":
         managed = copy.deepcopy(OPS_MANAGED)
