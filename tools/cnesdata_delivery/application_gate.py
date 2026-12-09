@@ -536,7 +536,7 @@ class AuthorizedPackages:
 sys.meta_path.insert(0, AuthorizedPackages())
 '''
 _ADAPTER_CHILD = r'''
-import base64, sys
+import base64, json, sys
 sys.path.insert(0, sys.argv[2])
 from tools.cnesdata_delivery import contract as c
 ''' + PRODUCT_IMPORTS + r'''def receive():
@@ -593,20 +593,31 @@ class Context:
         reply = self.exchange({"kind": "mode-readbacks"})
         c.require(type(reply) is dict and reply, "mode readbacks reply")
         return reply
-    def dispatch_unit(self, binding):
-        fields = ("tenant_id", "run_ids", "owner_sha256", "record_sha256", "phase", "context_kind")
-        value = {name: getattr(binding, name) for name in fields}
-        reply = self.exchange({"kind": "dispatch-unit", "binding": value | {"run_ids": list(value["run_ids"])}})
+    def dispatch_unit(self, locator):
+        fields = {"tenant_id", "run_ids", "owner_sha256", "record_sha256", "phase", "context_kind"}
+        c.require(type(locator) is str, "unit locator text")
+        value = json.loads(locator)
+        c.require(type(value) is dict and set(value) == fields and type(value["run_ids"]) is list, "unit locator fields")
+        reply = self.exchange({"kind": "dispatch-unit", "binding": value})
         c.closed(reply, "execution failures outputs tasks")
         return reply
 start = receive()
 c.closed(start, "kind request")
 c.require(start["kind"] == "start", "fixed adapter start")
 request = start["request"]
-spec = importlib.util.spec_from_file_location("scripts.promotion.promote_api", product + "/scripts/promotion/promote_api.py")
-module = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(module)
-result = module.execute_shared_operation(request["operation"], request, Context())
+try:
+    spec = importlib.util.spec_from_file_location("scripts.promotion.promote_api", product + "/scripts/promotion/promote_api.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    result = module.execute_shared_operation(request["operation"], request, Context())
+except BaseException as error:
+    tb = error.__traceback__
+    while tb.tb_next is not None:
+        tb = tb.tb_next
+    where = tb.tb_frame.f_code.co_filename.rsplit("/", 1)[-1] + ":" + str(tb.tb_lineno)
+    sys.stderr.write("adapter_child_error type=" + type(error).__name__ + " at=" + where + "\n")
+    sys.stderr.flush()
+    raise SystemExit(1)
 raw = result if type(result) is bytes else c.canonical(result, limit=128 * 1024)
 send({"kind": "result", "bytes": base64.b64encode(raw).decode()})
 '''
@@ -661,6 +672,17 @@ def _adapter_message(frame, journal):
 
 
 ADAPTER_EXIT_SECONDS = 7
+_CHILD_ERROR = re.compile(rb"adapter_child_error type=[A-Za-z_][A-Za-z0-9_]{0,80} at=[A-Za-z0-9_.<>-]{1,80}:[0-9]{1,6}")
+
+
+def _report_child_error(errors):
+    import sys
+    errors.flush()
+    errors.seek(0)
+    for line in errors.read(64 * 1024).splitlines():
+        if _CHILD_ERROR.fullmatch(line):
+            sys.stderr.write(line.decode() + "\n")
+    sys.stderr.flush()
 
 
 def invoke_adapter(*, product, source, manifest, manifest_sha256, journal, timeout):
@@ -680,12 +702,12 @@ def invoke_adapter(*, product, source, manifest, manifest_sha256, journal, timeo
     authenticate_adapter_closure(product, source, manifest, manifest_sha256)
     journal._guard.check(timeout + ADAPTER_EXIT_SECONDS)
     journal.guard()
-    with tempfile.TemporaryDirectory(prefix="cnesdata-adapter-") as home:
+    with tempfile.TemporaryDirectory(prefix="cnesdata-adapter-") as home, tempfile.TemporaryFile() as errors:
         env = {"PATH": os.defpath, "HOME": home, "LANG": "C.UTF-8", "AWS_CONFIG_FILE": "/dev/null",
                "AWS_SHARED_CREDENTIALS_FILE": "/dev/null", "AWS_EC2_METADATA_DISABLED": "true"}
         child = subprocess.Popen([sys.executable, "-I", "-B", "-c", _ADAPTER_CHILD, str(Path(product).resolve()),
                                   str(Path(__file__).resolve().parents[2])], cwd=product, env=env,
-                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors, start_new_session=True)
         try:
             result = _adapter_exchange(child, journal, timeout)
             c.require(child.wait(timeout=2) == 0, "adapter child failed")
@@ -699,6 +721,7 @@ def invoke_adapter(*, product, source, manifest, manifest_sha256, journal, timeo
             return journal.validate_result(result)
         except BaseException:
             journal._failed = True
+            _report_child_error(errors)
             raise
         finally:
             try:
