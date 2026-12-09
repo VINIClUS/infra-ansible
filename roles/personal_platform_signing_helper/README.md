@@ -28,7 +28,7 @@ Isolated run, before or after the rest of the delivery playbook (the
 checkpoint/smoke assert of the playbook is tagged `always`, so it still runs):
 
 ```bash
-ansible-playbook -i <personal inventory> playbooks/personal-platform-delivery.yml \
+ansible-playbook -i <personal-infra-live>/inventories/personal/prod/hosts.yml playbooks/personal-platform-delivery.yml \
   --limit <host> --tags personal_platform_signing_helper \
   -e personal_platform_delivery_enabled=true \
   -e personal_platform_signing_helper_enabled=true \

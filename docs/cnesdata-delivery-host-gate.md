@@ -225,7 +225,7 @@ deploy pelo gate.
 
 | Símbolo | Valor | Regra |
 |---|---|---|
-| D | 3600 s | a governança do host exige `duration_seconds == 3600` e recusa outro valor; o módulo opentofu aceita 900–3600, o catálogo fica no infra-ansible-inventory e o profile RA aplicado usa 3600 |
+| D | 3600 s | a governança do host exige `duration_seconds == 3600` e recusa outro valor; o módulo opentofu aceita 900–3600, o catálogo fica no inventário pessoal do personal-infra-live e o profile RA aplicado usa 3600 |
 | piso de publicação | 3300 s | o host recusa publicar geração com menos vida |
 | R | 1800 s | publica quando restam 1800 s ou menos, ou se o arquivo falta, não é lido ou não é a geração registrada |
 | T | 300 s | timer `OnUnitActiveSec=300s`, `OnBootSec=30s` |
