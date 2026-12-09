@@ -458,6 +458,11 @@ def stage_archive(parent, files):
         )
         for name, data in files.items():
             durable(staged / name, data, immutable=True)
+        # The API container (non-root, CONTAINER_OWNER group) reads only the config
+        # through a single-file read-only bind; the stage directory stays private.
+        config = staged / "config.json"
+        os.chown(config, *CONTAINER_OWNER, follow_symlinks=False)
+        os.chmod(config, 0o440, follow_symlinks=False)
         return staged
     except BaseException:
         shutil.rmtree(staged)

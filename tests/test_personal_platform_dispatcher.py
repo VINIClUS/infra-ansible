@@ -163,15 +163,18 @@ def test_json_rejects_duplicate_float_depth_and_unknown_fields():
         g.validate_envelope(value, workflows={"ci.yml"}, images=set(), now=0)
 
 
-def test_archive_hash_and_manifest_are_exact_before_staging(tmp_path):
+def test_archive_hash_and_manifest_are_exact_before_staging(tmp_path, monkeypatch):
     g = runtime()
     value, data = good_archive()
     files = g.inspect_archive(data, value, g.sha(data))
     assert set(files) == {"release-manifest.json", "compose.yml", "config.json"}
+    # Non-root test runner: the container-group chown is the only privileged call.
+    monkeypatch.setattr(g.os, "chown", lambda *a, **kw: None)
     staged = g.stage_archive(tmp_path, files)
     assert (staged / "compose.yml").read_bytes() == files["compose.yml"]
     assert staged.stat().st_mode & 0o777 == 0o700
     assert (staged / "compose.yml").stat().st_mode & 0o777 == 0o600
+    assert (staged / "config.json").stat().st_mode & 0o777 == 0o440
     with pytest.raises(ValueError):
         g.inspect_archive(data, value, "0" * 64)
     value["source_sha"] = "c" * 40
