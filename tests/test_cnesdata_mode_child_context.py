@@ -197,3 +197,66 @@ def test_filho_real_settle_sem_recibo_desta_operacao_recusa_no_keeper(tmp_path, 
     with pytest.raises(ValueError, match="^mode ledger settle receipt$"):
         _invoke(monkeypatch, product, source, manifest, journal)
     assert [name for name, _ in table.calls].count("put_item") == 0
+
+
+UNIT_BINDING = {"context_kind": "promotion", "owner_sha256": "a" * 64, "phase": "unit", "record_sha256": "b" * 64,
+                "run_ids": ["run-1", "run-2"], "tenant_id": "tenant-1"}
+UNIT_REPLY = {"execution": {"status": "SUCCEEDED"}, "failures": [], "outputs": {"rows": 1}, "tasks": []}
+DISPATCH = r'''
+def execute_shared_operation(operation, request, context):
+    locator = json.dumps(BINDING, sort_keys=True, separators=(',', ':'))
+    return canonical(context.dispatch_unit(locator))
+'''
+
+
+def _dispatch_frames(monkeypatch):
+    frames = []
+    original = ag._adapter_message
+
+    def message(frame, journal):
+        value = c.loads(frame, canonical=True)
+        if value["kind"] == "dispatch-unit":
+            frames.append(value)
+            return UNIT_REPLY, None
+        return original(frame, journal)
+    monkeypatch.setattr(ag, "_adapter_message", message)
+    return frames
+
+
+def test_filho_real_despacha_a_unit_com_o_locator_json_do_produto(tmp_path, monkeypatch):
+    product, source, manifest = _product(tmp_path, DISPATCH.replace("BINDING", repr(UNIT_BINDING)))
+    journal, _ = _seed_broker(monkeypatch, source)
+    frames = _dispatch_frames(monkeypatch)
+    assert _invoke(monkeypatch, product, source, manifest, journal) == UNIT_REPLY
+    assert frames == [{"kind": "dispatch-unit", "binding": UNIT_BINDING}]
+
+
+@pytest.mark.parametrize("binding", [
+    {k: v for k, v in UNIT_BINDING.items() if k != "phase"},
+    UNIT_BINDING | {"extra": 1},
+    UNIT_BINDING | {"run_ids": "run-1"},
+])
+def test_filho_recusa_locator_da_unit_fora_dos_seis_campos(tmp_path, monkeypatch, binding):
+    product, source, manifest = _product(tmp_path, DISPATCH.replace("BINDING", repr(binding)))
+    journal, _ = _seed_broker(monkeypatch, source)
+    frames = _dispatch_frames(monkeypatch)
+    with pytest.raises(ValueError, match="^adapter complete result frame$"):
+        _invoke(monkeypatch, product, source, manifest, journal)
+    assert frames == []
+
+
+CRASH = r'''
+def execute_shared_operation(operation, request, context):
+    print('segredo-no-stderr', file=__import__('sys').stderr)
+    raise AttributeError('detalhe-privado')
+'''
+
+
+def test_filho_que_quebra_deixa_so_o_tipo_e_a_linha_no_log_do_keeper(tmp_path, monkeypatch, capfd):
+    product, source, manifest = _product(tmp_path, CRASH)
+    journal, _ = _seed_broker(monkeypatch, source)
+    with pytest.raises(ValueError, match="^adapter complete result frame$"):
+        _invoke(monkeypatch, product, source, manifest, journal)
+    err = capfd.readouterr().err
+    assert "adapter_child_error type=AttributeError at=promote_api.py:" in err
+    assert "segredo-no-stderr" not in err and "detalhe-privado" not in err
