@@ -1,0 +1,33 @@
+{
+  "owner_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "scope": {
+    "audit_object_keys": [
+      "audit/.event-id/784555a3fbe5d98592f254b69e87dbe41b7b41913fefe409b4d3ad0788200986.json",
+      "audit/.event-id/78b347cba108b58be47d5cc97f7f6b9705969bd0aba597af4d22d400332d8c08.json",
+      "audit/.event-id/c36572c0c8de0654bfa38581fc3407bd3604702a75095c6c5d0b94c1deebd30d.json"
+    ],
+    "output_object_keys": [
+      "outputs/prod-canary-0123456789abcdef0123456789abcdef/recovery-a-aaaaaaaaaaaaaaaa/manifest.json",
+      "outputs/prod-canary-0123456789abcdef0123456789abcdef/recovery-b-aaaaaaaaaaaaaaaa/manifest.json",
+      "outputs/prod-canary-0123456789abcdef0123456789abcdef/unit-aaaaaaaaaaaaaaaa/manifest.json"
+    ],
+    "raw_object_keys": [
+      "raw/prod-canary-0123456789abcdef0123456789abcdef/CNES_LOCAL/2026-01/fixture-cnes-local-v1-recovery-a-recovery-b-aaaaaaaaaaaaaaaa/data.parquet",
+      "raw/prod-canary-0123456789abcdef0123456789abcdef/CNES_LOCAL/2026-01/fixture-cnes-local-v1-recovery-a-recovery-b-aaaaaaaaaaaaaaaa/manifest.json",
+      "raw/prod-canary-0123456789abcdef0123456789abcdef/CNES_LOCAL/2026-01/fixture-cnes-local-v1-unit-aaaaaaaaaaaaaaaa/data.parquet",
+      "raw/prod-canary-0123456789abcdef0123456789abcdef/CNES_LOCAL/2026-01/fixture-cnes-local-v1-unit-aaaaaaaaaaaaaaaa/manifest.json",
+      "raw/prod-canary-0123456789abcdef0123456789abcdef/CNES_NACIONAL/2026-01/fixture-cnes-nacional-v1-recovery-a-recovery-b-aaaaaaaaaaaaaaaa/data.parquet",
+      "raw/prod-canary-0123456789abcdef0123456789abcdef/CNES_NACIONAL/2026-01/fixture-cnes-nacional-v1-recovery-a-recovery-b-aaaaaaaaaaaaaaaa/manifest.json",
+      "raw/prod-canary-0123456789abcdef0123456789abcdef/CNES_NACIONAL/2026-01/fixture-cnes-nacional-v1-unit-aaaaaaaaaaaaaaaa/data.parquet",
+      "raw/prod-canary-0123456789abcdef0123456789abcdef/CNES_NACIONAL/2026-01/fixture-cnes-nacional-v1-unit-aaaaaaaaaaaaaaaa/manifest.json"
+    ],
+    "run_ids": [
+      "recovery-a-aaaaaaaaaaaaaaaa",
+      "recovery-b-aaaaaaaaaaaaaaaa",
+      "unit-aaaaaaaaaaaaaaaa"
+    ],
+    "tenant_id": "prod-canary-0123456789abcdef0123456789abcdef"
+  },
+  "source": "VINIClUS/CnesData 90fa997835db0e5186b2d79ace87e49447aaeb40 scripts/promotion/mode_scope.py mode_scope(tenant_id, owner_sha256)",
+  "tenant_id": "prod-canary-0123456789abcdef0123456789abcdef"
+}

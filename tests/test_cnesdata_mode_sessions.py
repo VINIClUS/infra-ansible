@@ -205,7 +205,7 @@ def _calls(operation):
     part (ruling 5 item 3 (2))."""
     phase, data = _phase(operation), RESOURCES["data_bucket_arn"]
     if operation.endswith("-seed"):
-        return [(action, data + "/" + key, {}) for key in RESOURCES["scope"]["raw_object_keys"]
+        return [(action, data + "/" + key, {}) for key in _seed_keys(phase)
                 for action in ("s3:PutObject", "s3:GetObject")]
     if operation == "unit-start":
         return [("states:StartExecution", RESOURCES["machine_arn"], {})]
@@ -220,6 +220,24 @@ def _calls(operation):
              for call in _mb().mode_readback_calls(phase, RESOURCES)]
     return calls + ([("s3:GetObject", data + "/" + key, {}) for key in RESOURCES["scope"]["output_object_keys"]]
                     if phase == "unit" else [])
+
+
+def _seed_keys(phase):
+    """Each seed writes the raw objects of its own runs only (CnesData scripts/promotion/mode_scope.py, one seed per phase)."""
+    runs = [run for run in RESOURCES["scope"]["run_ids"]
+            if run.startswith(("unit-",) if phase == "unit" else ("recovery-a-", "recovery-b-"))]
+    return [key for key in RESOURCES["scope"]["raw_object_keys"] if any("/" + run + "/" in key for run in runs)]
+
+
+@pytest.mark.parametrize("operation", ["unit-seed", "recovery-seed"])
+def test_seed_nao_grava_o_raw_do_outro_modo(operation):
+    """The seed session grants only its phase's raw objects, so both seed policies fit the 2048 STS limit."""
+    own = set(_seed_keys(_phase(operation)))
+    others = [key for key in RESOURCES["scope"]["raw_object_keys"] if key not in own]
+    assert own and others
+    for key in others:
+        for action in ("s3:PutObject", "s3:GetObject"):
+            assert not _allowed(operation, action, RESOURCES["data_bucket_arn"] + "/" + key, {}), (operation, key)
 
 
 @pytest.mark.parametrize("operation", OPERATIONS)
