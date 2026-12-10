@@ -1329,3 +1329,30 @@ def test_r13_phase_b_is_admissible_only_when_the_product_confirms_the_close_in_t
     lc.phase_capacity(exact, now=noon, credential_deadline=noon + 9000, operation_seconds=20)
     with pytest.raises(ValueError, match="phase remaining capacity"):
         lc.phase_capacity(late, now=noon + 30, credential_deadline=noon + 9000, operation_seconds=20)
+
+
+@pytest.mark.parametrize("mutating,expected", [(False, 2), (True, 1)])
+def test_delegate_repete_uma_vez_so_o_comando_de_leitura_que_falhou(monkeypatch, tmp_path, mutating, expected):
+    from tools.cnesdata_delivery.lifecycle_runtime import LifecycleWatchdog
+    from tools.cnesdata_delivery.coordination_lease import Watchdog
+    window = {"sequence": 1, "preparation_deadline": 1500, "close": 1000, "fixed_deadline": 2800,
+              "input_deadline": 3000, "stage": "phase-b", "admitted_at": 1000, "deadline": 1360,
+              "decision": None, "checkpoint_sha256": "a" * 64, "windows": MINIMUM_WINDOWS}
+    class View:
+        def alive(self):
+            return {"lifecycle": window}
+    calls = []
+    def run(self, command, *, output, **kwargs):
+        with open(output, "xb"):
+            pass
+        calls.append(command)
+        if len(calls) == 1:
+            raise ValueError("private command failed; recovery_required")
+    monkeypatch.setattr(Watchdog, "run", run)
+    guard = LifecycleWatchdog(View(), window, 5000, clock=lambda: 1050, monotonic=lambda: 1050)
+    if mutating:
+        with pytest.raises(ValueError, match="private command failed"):
+            guard.run(["tofu", "apply"], cwd=tmp_path, env={}, output=tmp_path / "p.log", timeout=20, mutating=True)
+    else:
+        guard.run(["tofu", "init"], cwd=tmp_path, env={}, output=tmp_path / "p.log", timeout=20, mutating=False)
+    assert len(calls) == expected

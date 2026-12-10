@@ -5,10 +5,12 @@ inputs. Absence of an authentic producer handoff fails before AWS credential iss
 """
 import argparse
 import os
+import re
 import shutil
 import subprocess
 import tempfile
 import time
+import traceback
 from pathlib import Path
 
 from tools.cnesdata_delivery import contract as c, drift_catalog, drift_handoff
@@ -941,11 +943,25 @@ def main(role):
         raise SystemExit(_closed_line(error)) from None
 
 
+_LITERAL_REFUSAL = re.compile(r"[A-Za-z][A-Za-z0-9 _=;:/(),.'-]{0,119}")
+
+
 def _closed_line(error):
     # SDK diagnostics / Terraform values / URLs are private; log a safe type and, only for a closed list of literals, its code.
+    # A refusal raised by a gate require() helper carries a source literal; it and the public code location are logged.
     code = str(error) if isinstance(error, ValueError) and str(error) in REFUSAL_CODES else None
+    stack = traceback.extract_tb(error.__traceback__)
+    frames = [frame for frame in stack if Path(frame.filename).parent.name == "cnesdata_delivery"]
+    if not stack or Path(stack[-1].filename).parent.name != "cnesdata_delivery":
+        frames = []
+    if code is None and type(error) is ValueError and frames and frames[-1].name == "require":
+        message = str(error)
+        if (_LITERAL_REFUSAL.fullmatch(message) and "://" not in message and "arn:" not in message
+                and not re.search(r"[0-9]{6}|[0-9a-f]{16}", message)):
+            code = message
     name = "ValueError" if code else type(error).__name__
-    return ("delivery gate closed: " + name + (f" ({code})" if code else "")
+    site = ",".join(f"{Path(frame.filename).name}:{frame.lineno}" for frame in frames[-3:])
+    return ("delivery gate closed: " + name + (f" ({code})" if code else "") + (f" at {site}" if site else "")
             + "; recovery_required after any ambiguous operation")
 
 
