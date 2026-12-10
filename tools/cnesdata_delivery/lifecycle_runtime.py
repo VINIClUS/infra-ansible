@@ -1012,6 +1012,16 @@ class LifecycleWatchdog(Watchdog):
         self.check()
         lc.phase_capacity(self.window, now=self.clock(), credential_deadline=self.credential_deadline,
                           operation_seconds=timeout)
+        try:
+            return super().run(command, cwd=cwd, env=env, output=output, timeout=timeout, mutating=mutating)
+        except ValueError as error:
+            # A read-only command (init/show) failing once on a transient registry/network fault is retried once.
+            if mutating or str(error) != "private command failed; recovery_required":
+                raise
+        Path(output).unlink()
+        self.check()
+        lc.phase_capacity(self.window, now=self.clock(), credential_deadline=self.credential_deadline,
+                          operation_seconds=timeout)
         return super().run(command, cwd=cwd, env=env, output=output, timeout=timeout, mutating=mutating)
 
 

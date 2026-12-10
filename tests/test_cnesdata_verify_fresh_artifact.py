@@ -276,3 +276,30 @@ def test_lista_de_codigos_so_tem_literais_do_contrato_sem_valores():
     assert codes and all(re.fullmatch(r"[A-Za-z0-9 /;=_-]{1,60}", code) for code in codes)
     assert not any(re.search(r"[0-9a-f]{12}|[0-9]{6}", code) for code in codes)
     assert set(codes) <= _literal_messages()
+
+
+def test_linha_de_saida_de_require_do_gate_mostra_o_literal_e_o_local(closed_gate, monkeypatch):
+    from tools.cnesdata_delivery import contract
+
+    def admission(role):
+        contract.require(False, "pinned actual toolchain")
+    monkeypatch.setattr(runtime, "admission", admission)
+    with pytest.raises(SystemExit) as closed:
+        runtime.main("plan")
+    line = str(closed.value)
+    assert line.startswith("delivery gate closed: ValueError (pinned actual toolchain) at ")
+    assert "contract.py:" in line and line.endswith(LEGACY_TAIL)
+
+
+@pytest.mark.parametrize("message", ["arn:aws:iam::111122223333:role/gate", "https://example.test/a",
+                                     "account 111122223333", "x sha256:" + "ab" * 32])
+def test_linha_de_saida_de_require_com_dado_privado_mostra_so_o_local(closed_gate, monkeypatch, message):
+    from tools.cnesdata_delivery import contract
+
+    def admission(role):
+        contract.require(False, message)
+    monkeypatch.setattr(runtime, "admission", admission)
+    with pytest.raises(SystemExit) as closed:
+        runtime.main("plan")
+    line = str(closed.value)
+    assert line.startswith("delivery gate closed: ValueError at ") and message not in line
