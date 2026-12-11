@@ -622,7 +622,7 @@ def test_host_roda_o_modo_unit_na_janela_unit_e_o_unit_aceito_abre_a_janela_phas
 
 
 @pytest.mark.parametrize("flags, message, last", [
-    ({"checks": {"unit": ["canary=schema"]}}, "unit mode accepted", "unit-observe"),
+    ({"checks": {"unit": ["canary=schema"]}}, r"unit mode accepted \(checks: canary=schema\)", "unit-observe"),
     ({"fail": "unit-seed"}, "fixture child failed", "unit-seed"),
     ({"capability": "mode broker refused"}, "mode broker refused", None),
     ({"late": True}, "unit stage deadline elapsed", "unit-observe")], ids=["recusado", "child", "capability", "lapso"])
@@ -649,7 +649,7 @@ def test_estagio_unit_recusa_unit_que_o_produto_nao_aceitou_e_mantem_o_lease(mon
     world = _mode_world(monkeypatch, checks={"unit": ["canary=schema"]})
     _enter_unit(world)
     before = _record(world)
-    with pytest.raises(ValueError, match="^unit mode accepted$"):
+    with pytest.raises(ValueError, match=r"^unit mode accepted \(checks: canary=schema\)$"):
         _unit_stage(world)
     assert _record(world) == before and world.store.get()[0]["status"] == "held"
 
@@ -1215,7 +1215,7 @@ def test_handler_do_c_recusa_modo_nao_aceito_sem_avancar(monkeypatch):
     world.mode.checks["recovery"] = ["phase_c=evidence"]
     _c_files(world, "phase-c-recovery")
     before = _record(world)
-    with pytest.raises(ValueError, match="^recovery mode accepted$"):
+    with pytest.raises(ValueError, match=r"^recovery mode accepted \(checks: phase_c=evidence\)$"):
         world.handlers["phase-c-recovery"](world.keeper, dict(B_REFERENCE))
     assert _record(world) == before and world.store.get()[0]["status"] == "held"
 
