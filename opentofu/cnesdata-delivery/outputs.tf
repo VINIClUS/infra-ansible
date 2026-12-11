@@ -23,7 +23,7 @@ output "application_promotion" {
     application_role_arn  = aws_iam_role.application[0].arn
     application_role_name = aws_iam_role.application[0].name
     producer = {
-      repository            = "VINIClUS/infra-ansible"
+      repository            = local.producer_repository
       workflow_path         = ".github/workflows/reusable-cnesdata-application-gate.yml"
       workflow_sha          = var.application_promotion.workflow_sha
       source_closure_sha256 = var.application_promotion.source_closure_sha256

@@ -152,7 +152,7 @@ def application_fragment(governance, now):
               and value["application_role_name"] == value["application_role_arn"].rsplit("/", 1)[1], "private application role identity")
     c.require(value["provider_arn"] == "arn:aws:iam::" + governance["account_id"] + ":oidc-provider/token.actions.githubusercontent.com", "private original provider")
     c.closed(value["producer"], "repository workflow_path workflow_sha source_closure_sha256")
-    c.require(value["producer"] == {"repository": "VINIClUS/infra-ansible", "workflow_path": ".github/workflows/reusable-cnesdata-application-gate.yml",
+    c.require(value["producer"] == {"repository": c.PRODUCER_REPOSITORY, "workflow_path": ".github/workflows/reusable-cnesdata-application-gate.yml",
         "workflow_sha": c.digest(governance["gate_shas"]["application"], 40),
         "source_closure_sha256": c.digest(governance["application_source_closure_sha256"])}, "private immutable producer closure")
     c.require(value["caller_by_purpose"] == lc.APPLICATION_CALLERS, "private exact purpose callers")

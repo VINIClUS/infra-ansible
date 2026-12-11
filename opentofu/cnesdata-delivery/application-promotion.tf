@@ -55,7 +55,7 @@ resource "aws_iam_role" "application" {
         StringEquals = {
           "token.actions.githubusercontent.com:aud"              = "sts.amazonaws.com"
           "token.actions.githubusercontent.com:sub"              = "repo:VINIClUS/CnesData:environment:production"
-          "token.actions.githubusercontent.com:job_workflow_ref" = "VINIClUS/infra-ansible/.github/workflows/reusable-cnesdata-application-gate.yml@${var.application_promotion.workflow_sha}"
+          "token.actions.githubusercontent.com:job_workflow_ref" = "${local.producer_repository}/.github/workflows/reusable-cnesdata-application-gate.yml@${var.application_promotion.workflow_sha}"
         }
         DateLessThan = { "aws:CurrentTime" = var.application_promotion.enabled_until }
       }

@@ -48,6 +48,7 @@ ROOT = Path("/var/lib/personal-platform/deployments")
 CONFIG = Path("/etc/personal-platform/host-gate.json")
 LIMIT = 16 * 1024**2
 REPOSITORY = "VINIClUS/CnesData"
+PRODUCER_REPOSITORY = "VINIClUS/infra-ansible"
 HOST_STATES = {
     "RECEIVED",
     "VERIFIED",
@@ -938,7 +939,7 @@ def validate_binding(b):
         "repository base_sha head_sha reusable_path reusable_sha contract_sha256 governance_sha256 pins",
     )
     require(
-        approval["repository"] == "VINIClUS/infra-ansible"
+        approval["repository"] == PRODUCER_REPOSITORY
         and approval["reusable_path"]
         == ".github/workflows/reusable-cnesdata-host-deploy-gate.yml",
         "producer approval",
@@ -5201,7 +5202,8 @@ def runner_clients(governance):
     claims = host_json(base64.urlsafe_b64decode(claim + "=" * (-len(claim) % 4)), 16384)
     pin = governance["binding"]["approval"]["reusable_sha"]
     reusable = (
-        "VINIClUS/infra-ansible/.github/workflows/reusable-cnesdata-host-deploy-gate.yml@"
+        PRODUCER_REPOSITORY
+        + "/.github/workflows/reusable-cnesdata-host-deploy-gate.yml@"
         + pin
     )
     require(

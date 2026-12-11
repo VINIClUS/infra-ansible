@@ -42,8 +42,8 @@ def source_admission(governance, api, role, source, run_id, attempt):
               and run["repository"]["full_name"] == c.REPOSITORY and run["event"] == "workflow_dispatch"
               and run["path"].split("@")[0] == caller["workflow_path"] and run["head_branch"] == "main"
               and run["status"] == "in_progress", "original live manual attempt")
-    path = ("VINIClUS/infra-ansible/.github/workflows/reusable-cnesdata-application-gate.yml" if role == "application"
-            else f"VINIClUS/infra-ansible/.github/workflows/reusable-cnesdata-infra-{role}-gate.yml")
+    path = (c.PRODUCER_REPOSITORY + "/.github/workflows/reusable-cnesdata-application-gate.yml" if role == "application"
+            else f"{c.PRODUCER_REPOSITORY}/.github/workflows/reusable-cnesdata-infra-{role}-gate.yml")
     pin = c.gate_sha(governance, role)
     refs = [x for x in run.get("referenced_workflows", []) if x["path"].startswith(path + "@")]
     c.require(len(refs) == 1 and refs[0]["path"] == path + "@" + pin and refs[0]["sha"] == pin, "immutable reusable")
@@ -154,7 +154,7 @@ def admission(role, *, resolve_payloads=True):
                        ("path", "CONTRACT_PATH"), ("sha256", "CONTRACT_SHA256")):
         c.require(contract[field] == os.environ[env], "independent lifecycle authority")
     c.digest(contract["source_sha"], 40)
-    c.require(contract["repository"] == "VINIClUS/infra-ansible" and contract["path"] == "docs/cnesdata-delivery-application-lifecycle.md", "authority locus")
+    c.require(contract["repository"] == c.PRODUCER_REPOSITORY and contract["path"] == "docs/cnesdata-delivery-application-lifecycle.md", "authority locus")
     document = api.read(f"repos/{contract['repository']}/contents/{contract['path']}?ref={contract['source_sha']}")
     c.require(c.sha(base64.b64decode(document["content"])) == c.digest(contract["sha256"]), "authority original bytes")
     payloads = {}
@@ -830,7 +830,7 @@ def fence_prepared_payload(api, aws, governance, request, run, reference, *, own
               and run["id"] == owner["run_id"] and run["run_attempt"] == owner["run_attempt"], "fence current owner source/run")
     pin = c.digest(governance["gate_shas"]["deploy"], 40)
     actual = api.read(f"repos/{c.REPOSITORY}/actions/runs/{run['id']}/attempts/{run['run_attempt']}")
-    path = "VINIClUS/infra-ansible/" + producer["workflow_path"]
+    path = c.PRODUCER_REPOSITORY + "/" + producer["workflow_path"]
     refs = [item for item in actual.get("referenced_workflows", []) if item["path"].startswith(path + "@")]
     c.require(actual["head_branch"] == "main" and len(refs) == 1
               and refs[0]["path"] == path + "@" + pin and refs[0]["sha"] == pin, "fence exact deploy reusable pin")
@@ -946,7 +946,7 @@ def authenticate_predecessor(api, governance):
         c.require(run["status"] == "completed" and run["conclusion"] == "success" and run["head_branch"] == "main",
                   "previous lifecycle not successful; reviewed recovery required")
         pin = c.digest(governance["gate_shas"]["application"], 40)
-        path = "VINIClUS/infra-ansible/.github/workflows/reusable-cnesdata-application-gate.yml@"
+        path = c.PRODUCER_REPOSITORY + "/.github/workflows/reusable-cnesdata-application-gate.yml@"
         refs = [x for x in run.get("referenced_workflows", []) if x["path"].startswith(path)]
         c.require(len(refs) == 1 and refs[0]["path"] == path + pin and refs[0]["sha"] == pin, "original history reusable")
         c.require(reference["producer_name"] == governance["lifecycle_terminal_job"], "original terminal job")
@@ -1866,8 +1866,8 @@ def oidc_credentials(governance, role, restriction, run, *, duration=3600):
     from tools.cnesdata_delivery.aws_boundary import bounded
     from tools.cnesdata_delivery.session_policy import validate_response
     c.require(type(duration) is int and duration in (900, 3600), "OIDC session duration")
-    path = ("VINIClUS/infra-ansible/.github/workflows/reusable-cnesdata-application-gate.yml" if role == "application"
-            else f"VINIClUS/infra-ansible/.github/workflows/reusable-cnesdata-infra-{role}-gate.yml")
+    path = (c.PRODUCER_REPOSITORY + "/.github/workflows/reusable-cnesdata-application-gate.yml" if role == "application"
+            else f"{c.PRODUCER_REPOSITORY}/.github/workflows/reusable-cnesdata-infra-{role}-gate.yml")
     workflow = path + "@" + c.gate_sha(governance, role)
     caller = governance["authenticated_application_caller"]
     c.closed(caller, lc.CALLER_BINDING_FIELDS)

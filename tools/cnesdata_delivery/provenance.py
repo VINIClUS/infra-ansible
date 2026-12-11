@@ -12,7 +12,7 @@ import zipfile
 from email.utils import parsedate_to_datetime
 
 from tools.cnesdata_delivery.contract import (
-    CONTRACT_PATH, CONTRACT_SHA, REPOSITORY, canonical, closed, digest, instant,
+    CONTRACT_PATH, CONTRACT_SHA, PRODUCER_REPOSITORY, REPOSITORY, canonical, closed, digest, instant,
     integer, loads, require, sha,
     public_safe, refuse_account_derived,
 )
@@ -210,12 +210,12 @@ def application_caller(api, governance, run, role, step, *, include_job=False):
     path = (".github/workflows/reusable-cnesdata-application-gate.yml" if role == "application"
             else f".github/workflows/reusable-cnesdata-infra-{role}-gate.yml")
     pin = c.gate_sha(governance, role)
-    expected = "VINIClUS/infra-ansible/" + path + "@" + pin
+    expected = PRODUCER_REPOSITORY + "/" + path + "@" + pin
     # GitHub authenticates the executed reusable reference, including its literal
     # @ref. Measuring the source bytes plus this exact @SHA avoids an unpinned
     # YAML parser in preflight and does not accept a branch resolved to that SHA.
     references = [item for item in run.get("referenced_workflows", [])
-                  if item["path"].startswith("VINIClUS/infra-ansible/" + path + "@")]
+                  if item["path"].startswith(PRODUCER_REPOSITORY + "/" + path + "@")]
     c.require(len(references) == 1 and references[0]["path"] == expected
               and references[0]["sha"] == pin, "caller original reusable invocation")
     jobs, total = [], None
@@ -277,7 +277,7 @@ def admit_source(actual, expected, credential_callback):
 
 def producer_sha(run, role):
     require(role in {"plan", "deploy"}, "gate role")
-    path = f"VINIClUS/infra-ansible/.github/workflows/reusable-cnesdata-infra-{role}-gate.yml"
+    path = f"{PRODUCER_REPOSITORY}/.github/workflows/reusable-cnesdata-infra-{role}-gate.yml"
     entries = [entry for entry in run.get("referenced_workflows", []) if entry.get("path", "").startswith(path + "@")]
     require(len(entries) == 1, "ambiguous/missing reusable provenance")
     value = digest(entries[0]["sha"], 40)

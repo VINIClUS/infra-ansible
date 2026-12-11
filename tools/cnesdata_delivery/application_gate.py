@@ -419,7 +419,7 @@ def published_terminal(api, governance, previous):
     c.require(run["status"] == "completed" and run["conclusion"] == "success"
               and run["head_branch"] == "main", "previous lifecycle run not terminal success; reviewed recovery required")
     pin = c.digest(governance["gate_shas"]["application"], 40)
-    reusable = "VINIClUS/infra-ansible/.github/workflows/reusable-cnesdata-application-gate.yml@"
+    reusable = c.PRODUCER_REPOSITORY + "/.github/workflows/reusable-cnesdata-application-gate.yml@"
     refs = [x for x in run.get("referenced_workflows", []) if x["path"].startswith(reusable)]
     c.require(len(refs) == 1 and refs[0]["path"] == reusable + pin and refs[0]["sha"] == pin, "previous application reusable")
     artifacts = api.read(f"{prefix}/actions/runs/{run_id}/artifacts?per_page=100")
@@ -2412,7 +2412,7 @@ HOST_JOB = "host-gate / execute"
 HOST_JOB_STEPS = ("Repeat source gate before OIDC and exchange exactly three SSH frames",
                   "Publish only the closed public handoff projection",
                   "Fail only after the original recovery handoff is available")
-HOST_REUSABLE = "VINIClUS/infra-ansible/.github/workflows/reusable-cnesdata-host-deploy-gate.yml@"
+HOST_REUSABLE = c.PRODUCER_REPOSITORY + "/.github/workflows/reusable-cnesdata-host-deploy-gate.yml@"
 HOST_MEMBER, HOST_MEMBER_LIMIT, HOST_ZIP_LIMIT = "host-handoff.json", 32768, 65536
 
 

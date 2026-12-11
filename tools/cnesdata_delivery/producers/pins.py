@@ -6,7 +6,7 @@ from fnmatch import fnmatchcase
 from tools.cnesdata_delivery import contract as c, lifecycle_contract as lc
 
 PINNED_SURFACE = ("tools/cnesdata_delivery/**", ".github/workflows/reusable-cnesdata-*.yml")
-REPOSITORY = "VINIClUS/infra-ansible"
+REPOSITORY = c.PRODUCER_REPOSITORY
 
 
 def on_surface(path):

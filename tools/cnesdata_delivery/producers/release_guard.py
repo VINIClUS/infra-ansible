@@ -5,7 +5,7 @@ from tools.cnesdata_delivery import contract as c
 from tools.cnesdata_delivery.producers.pins import PINNED_SURFACE, on_surface
 
 CALLER = ".github/workflows/cnesdata-producers.yml"
-OBSERVER = "VINIClUS/infra-ansible/.github/workflows/reusable-cnesdata-observer.yml"
+OBSERVER = c.PRODUCER_REPOSITORY + "/.github/workflows/reusable-cnesdata-observer.yml"
 
 
 def _git(repo, *args):

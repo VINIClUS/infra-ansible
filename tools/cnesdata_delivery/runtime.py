@@ -992,7 +992,7 @@ def credentials(role):
     parts = token.split(".")
     c.require(len(parts) == 3, "OIDC token shape")
     claims = c.loads(base64.urlsafe_b64decode(parts[1] + "=" * (-len(parts[1]) % 4)))
-    workflow = f"VINIClUS/infra-ansible/.github/workflows/reusable-cnesdata-infra-{role}-gate.yml@{governance['gate_shas'][role]}"
+    workflow = f"{c.PRODUCER_REPOSITORY}/.github/workflows/reusable-cnesdata-infra-{role}-gate.yml@{governance['gate_shas'][role]}"
     c.require(claims["iss"] == "https://token.actions.githubusercontent.com" and claims["aud"] == "sts.amazonaws.com"
               and claims["sub"] == f"repo:{c.REPOSITORY}:environment:production"
               and claims["job_workflow_ref"] == workflow and claims["repository"] == c.REPOSITORY

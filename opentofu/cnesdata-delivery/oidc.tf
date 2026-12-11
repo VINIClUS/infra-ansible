@@ -1,4 +1,8 @@
 locals {
+  producer_repository = "VINIClUS/infra-ansible"
+}
+
+locals {
   delivery_activation = var.github_delivery == null ? null : var.github_delivery.activation_read
   delivery_activation_objects = local.delivery_activation == null ? [] : [
     for slot in ["payload", "signature", "receipt"] : "${local.delivery_activation.bucket_arn}/${local.delivery_activation.keys[slot]}"
@@ -82,7 +86,7 @@ resource "aws_iam_role" "delivery" {
         StringEquals = {
           "token.actions.githubusercontent.com:aud"              = "sts.amazonaws.com"
           "token.actions.githubusercontent.com:sub"              = "repo:VINIClUS/CnesData:environment:production"
-          "token.actions.githubusercontent.com:job_workflow_ref" = "VINIClUS/infra-ansible/.github/workflows/reusable-cnesdata-infra-${each.key}-gate.yml@${each.value.sha}"
+          "token.actions.githubusercontent.com:job_workflow_ref" = "${local.producer_repository}/.github/workflows/reusable-cnesdata-infra-${each.key}-gate.yml@${each.value.sha}"
         }
         DateLessThan = { "aws:CurrentTime" = var.github_delivery.enabled_until }
       }

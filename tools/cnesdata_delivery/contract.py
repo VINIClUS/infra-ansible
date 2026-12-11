@@ -13,6 +13,7 @@ from pathlib import PurePosixPath
 
 LIMIT = 128 * 1024**2
 REPOSITORY = "VINIClUS/CnesData"
+PRODUCER_REPOSITORY = "VINIClUS/infra-ansible"
 CONTRACT_SHA = "7ebc0e3dc024617b33903577c87dac3ca6fba529"
 CONTRACT_PATH = "docs/superpowers/specs/2026-11-07-phase-a-contract-amendment.md"
 PURPOSES = {"acm-certificate", "bootstrap", "phase-a"}
