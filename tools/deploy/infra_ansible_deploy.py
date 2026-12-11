@@ -1,5 +1,10 @@
 #!/usr/bin/python3 -I
-"""Run the one fixed production deployment accepted from GitHub Actions."""
+"""Run the one fixed production deployment accepted from GitHub Actions.
+
+The runner names two exact commits: the public infra-ansible main SHA and the
+private inventory main SHA. Each must be the current tip of its main branch and
+is checked out by SHA, never by branch name.
+"""
 
 from __future__ import annotations
 
@@ -114,19 +119,23 @@ class RollbackFailed(RuntimeError):
     """The post-switch operation and the required rollback both failed."""
 
 
-def _requested_sha_argument(value: str) -> str:
+def _exact_sha_argument(value: str) -> str:
     if not SHA_RE.fullmatch(value):
         raise argparse.ArgumentTypeError(
-            "requested SHA must be exactly 40 lowercase hex characters"
+            "SHA must be exactly 40 lowercase hex characters"
         )
     return value
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Deploy exactly one validated infra-ansible main SHA."
+        description=(
+            "Deploy exactly one validated infra-ansible main SHA with the "
+            "current private inventory main SHA."
+        )
     )
-    parser.add_argument("requested_sha", type=_requested_sha_argument)
+    parser.add_argument("requested_sha", type=_exact_sha_argument)
+    parser.add_argument("inventory_sha", type=_exact_sha_argument)
     return parser.parse_args(argv)
 
 
@@ -150,6 +159,30 @@ def validate_request(
         raise ValueError("public checkout does not match the requested SHA")
     if dirty:
         raise ValueError("public checkout is dirty")
+
+
+def validate_inventory_request(
+    requested_inventory_sha: str,
+    inventory_main_sha: str,
+    checkout_sha: str,
+    dirty: bool,
+) -> None:
+    """Reject everything except one clean checkout of the current inventory main SHA."""
+
+    if not SHA_RE.fullmatch(requested_inventory_sha):
+        raise ValueError(
+            "requested inventory SHA must be exactly 40 lowercase hex characters"
+        )
+    if not SHA_RE.fullmatch(inventory_main_sha):
+        raise ValueError("private inventory main did not resolve to an exact SHA")
+    if not SHA_RE.fullmatch(checkout_sha):
+        raise ValueError("private inventory did not resolve to an exact SHA")
+    if requested_inventory_sha != inventory_main_sha:
+        raise ValueError("requested inventory SHA is not the current inventory main SHA")
+    if requested_inventory_sha != checkout_sha:
+        raise ValueError("private inventory checkout does not match the requested SHA")
+    if dirty:
+        raise ValueError("private inventory checkout is dirty")
 
 
 def _base_child_env(_base_env: Mapping[str, str]) -> dict[str, str]:
@@ -254,11 +287,16 @@ def prepare_public_checkout(
 
 
 def prepare_private_inventory(
+    requested_inventory_sha: str,
     run: Callable[..., subprocess.CompletedProcess[str]],
     base_env: Mapping[str, str],
     *,
     vault_password_file: str = VAULT_PASSWORD_FILE,
 ) -> str:
+    if not SHA_RE.fullmatch(requested_inventory_sha):
+        raise ValueError(
+            "requested inventory SHA must be exactly 40 lowercase hex characters"
+        )
     env = _base_child_env(base_env)
     env["GIT_SSH_COMMAND"] = (
         "ssh -i /etc/infra-ansible-deploy/inventory-deploy-key "
@@ -269,21 +307,35 @@ def prepare_private_inventory(
         ["git", "-C", INVENTORY_REPO_ROOT, "fetch", "--force", "--prune", "origin", "main"],
         env,
     )
+    inventory_main_sha = _run_checked(
+        run,
+        [
+            "git", "-C", INVENTORY_REPO_ROOT,
+            "rev-parse", "--verify", "refs/remotes/origin/main^{commit}",
+        ],
+        env,
+    )
+    # Refuse an older (or unpublished) inventory before touching the checkout,
+    # exactly like the public SHA: the runner may only name the current tip.
+    validate_inventory_request(
+        requested_inventory_sha, inventory_main_sha, requested_inventory_sha, False
+    )
     _run_checked(
         run,
-        ["git", "-C", INVENTORY_REPO_ROOT, "checkout", "--detach", "origin/main"],
+        ["git", "-C", INVENTORY_REPO_ROOT, "checkout", "--detach", requested_inventory_sha],
         env,
     )
     inventory_sha = _run_checked(
         run, ["git", "-C", INVENTORY_REPO_ROOT, "rev-parse", "HEAD"], env
     )
-    dirty = _run_checked(
-        run, ["git", "-C", INVENTORY_REPO_ROOT, "status", "--porcelain"], env
+    dirty = bool(
+        _run_checked(
+            run, ["git", "-C", INVENTORY_REPO_ROOT, "status", "--porcelain"], env
+        )
     )
-    if not SHA_RE.fullmatch(inventory_sha):
-        raise ValueError("private inventory did not resolve to an exact SHA")
-    if dirty:
-        raise ValueError("private inventory checkout is dirty")
+    validate_inventory_request(
+        requested_inventory_sha, inventory_main_sha, inventory_sha, dirty
+    )
     # The validator shells out to ansible-inventory internally and resolves
     # the vault password through the inventory repo's own ansible.cfg
     # (tools/vault/get-vault-pass.sh); point it at the controller's password
@@ -688,6 +740,7 @@ def deployment_lock(path: str = LOCK_PATH, *, expected_uid: int = 0):
 
 def deploy_requested_sha(
     requested_sha: str,
+    inventory_sha: str,
     *,
     run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
     open_url: Callable[..., object] | None = None,
@@ -695,6 +748,10 @@ def deploy_requested_sha(
 ) -> None:
     if not SHA_RE.fullmatch(requested_sha):
         raise ValueError("requested SHA must be exactly 40 lowercase hex characters")
+    if not SHA_RE.fullmatch(inventory_sha):
+        raise ValueError(
+            "requested inventory SHA must be exactly 40 lowercase hex characters"
+        )
     root_environment = os.environ if base_env is None else base_env
     environment = sanitize_root_environment(root_environment)
     with deployment_lock():
@@ -703,7 +760,7 @@ def deploy_requested_sha(
         validate_request(requested_sha, main_sha, checkout_sha, dirty)
 
         inventory_sha = prepare_private_inventory(
-            run, environment, vault_password_file=VAULT_PASSWORD_FILE
+            inventory_sha, run, environment, vault_password_file=VAULT_PASSWORD_FILE
         )
         prepare_collections(run, environment)
         record_inventory_state(requested_sha, inventory_sha)
@@ -725,7 +782,7 @@ def deploy_requested_sha(
 
 def main(argv: Sequence[str] | None = None) -> int:
     arguments = parse_args(argv)
-    deploy_requested_sha(arguments.requested_sha)
+    deploy_requested_sha(arguments.requested_sha, arguments.inventory_sha)
     return 0
 
 

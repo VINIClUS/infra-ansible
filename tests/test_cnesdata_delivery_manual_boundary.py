@@ -53,10 +53,14 @@ def test_pipeline_manual_input_is_explicit_boolean_default_false(pipeline):
     assert triggers["pull_request"] == {"branches": ["main"]}
     assert triggers["push"] == {"branches": ["main"]}
     inputs = triggers["workflow_dispatch"]["inputs"]
-    assert set(inputs) == {"deploy_production"}
+    assert set(inputs) == {"deploy_production", "inventory_sha"}
     assert inputs["deploy_production"]["type"] == "boolean"
     assert inputs["deploy_production"]["default"] is False
     assert inputs["deploy_production"]["required"] is False
+    # The inventory SHA never gates the job; the deploy step refuses a bad one.
+    assert inputs["inventory_sha"]["type"] == "string"
+    assert inputs["inventory_sha"]["default"] == ""
+    assert inputs["inventory_sha"]["required"] is False
 
 
 @pytest.mark.parametrize(
@@ -173,5 +177,5 @@ def test_validation_stays_hosted_before_manual_production(pipeline):
         "cancel-in-progress": False,
     }
     assert deploy["steps"][-1]["run"] == (
-        'sudo /usr/local/sbin/infra-ansible-deploy "$GITHUB_SHA"'
+        'sudo /usr/local/sbin/infra-ansible-deploy "$GITHUB_SHA" "$INVENTORY_SHA"'
     )

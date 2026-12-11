@@ -13,6 +13,11 @@ name: Validate and deploy
         type: boolean
         required: false
         default: false
+      inventory_sha:
+        description: Exact 40-hex SHA of the current infra-ansible-inventory main to deploy with
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -215,6 +220,8 @@ jobs:
     concurrency:
       group: ansible-production
       cancel-in-progress: false
+    env:
+      INVENTORY_SHA: ${{ inputs.inventory_sha }}
     steps:
       - name: Download the validated release manifest
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
@@ -236,6 +243,14 @@ jobs:
               raise SystemExit("release manifest SHA does not match GITHUB_SHA")
           PY
 
+      - name: Require an exact inventory SHA
+        shell: bash
+        run: |
+          if [[ ! "${INVENTORY_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "inventory_sha must be the exact 40-hex SHA of infra-ansible-inventory main" >&2
+            exit 1
+          fi
+
       - name: Deploy the validated revision
         shell: bash
-        run: sudo /usr/local/sbin/infra-ansible-deploy "$GITHUB_SHA"
+        run: sudo /usr/local/sbin/infra-ansible-deploy "$GITHUB_SHA" "$INVENTORY_SHA"
