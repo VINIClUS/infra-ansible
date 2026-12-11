@@ -756,7 +756,7 @@ def fence_predecessor_baseline(raw, reference, carrier):
     return state, state_object
 
 
-APPLICATION_GATE_REPOSITORY = "VINIClUS/infra-ansible"
+APPLICATION_GATE_REPOSITORY = c.PRODUCER_REPOSITORY
 APPLICATION_GATE_WORKFLOW = ".github/workflows/reusable-cnesdata-application-gate.yml"
 APPLICATION_PYBOOT = ("contract.py", "provenance.py", "coordination_lease.py", "drift_catalog.py", "drift_handoff.py", "stage_wait.py", "aws_boundary.py",
                       "runtime.py",
