@@ -2556,6 +2556,22 @@ def mode_observation(keeper, mode, owner):
     return c.sha(raw), value["accepted"]
 
 
+_MODE_CHECK_CODE = re.compile(r"[a-z][a-z0-9_.:=-]{0,63}")
+
+
+def _mode_refused_checks(keeper, mode):
+    """Product check codes of a refused mode observe, for the closed line; codes only, at most 16, no data."""
+    try:
+        journal = _mode_journal(keeper, mode)
+        raw = journal._observation_bytes[journal._observations[0]["sha256"]]
+        checks = c.loads(raw, canonical=True, limit=1024**2)["checks"]
+    except Exception:
+        return ""
+    codes = [item for item in checks if type(item) is str and _MODE_CHECK_CODE.fullmatch(item)
+             and not re.search(r"[0-9a-f]{16}|[0-9]{6}", item)][:16]
+    return f" (checks: {','.join(codes)})" if codes else ""
+
+
 def _mode_validator(mode):
     """The three observe operations share the journal kind `mode`, so each validator reads its own
     operation's journal (one observe per mode) instead of the latest-by-kind map of disposition 3d."""
@@ -3242,7 +3258,7 @@ def mode_stage(keeper, mode, *, known, invoke, capability, credential_limit, clo
             produced |= mode_record_inputs(raw, mode=mode, owner_sha256=lc.owner_binding(record)["owner_sha256"],
                                            activation_sha256=c.sha(known["activation"]))
     _, accepted = mode_observation(keeper, mode, lc.owner_binding(keeper.lease.check()))
-    c.require(accepted is True, f"{mode} mode accepted")
+    c.require(accepted is True, f"{mode} mode accepted" + _mode_refused_checks(keeper, mode))
     admitted = clock()
     window = keeper.lease.check()["lifecycle"]
     c.require(admitted < lc.terminal_deadline(window), f"{window['stage']} stage deadline elapsed")
