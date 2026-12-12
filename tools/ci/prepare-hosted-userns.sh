@@ -28,17 +28,17 @@ fi
 printf 'Hosted native isolation: ImageOS=%s ImageVersion=%s AppArmor=%s userns_restriction=%s uid=%s\n' \
   "$ImageOS" "${ImageVersion:-unknown}" "$enabled" "$restriction" "$EUID"
 
-profile=$(mktemp "${RUNNER_TEMP%/}/cnesdata-unshare.XXXXXX")
+profile=$(mktemp "${RUNNER_TEMP%/}/ci-unshare.XXXXXX")
 trap 'rm -f "$profile"' EXIT
 # Ubuntu's documented application-specific userns allowance. The kernel's
 # user/network namespaces remain mandatory; no host-wide sysctl is changed.
 cat > "$profile" <<'APPARMOR'
 abi <abi/4.0>,
 include <tunables/global>
-profile cnesdata-ci-unshare /usr/bin/unshare flags=(unconfined) {
+profile infra-ansible-ci-unshare /usr/bin/unshare flags=(unconfined) {
   userns,
 }
 APPARMOR
 # Load only this executable's profile into the disposable VM; no persistent cache.
 sudo -n /usr/sbin/apparmor_parser --add --skip-cache "$profile"
-printf '%s\n' 'Loaded unshare-specific userns permission; exact unprivileged native preflight remains required'
+printf '%s\n' 'Loaded unshare-specific userns permission; the namespace-based native tests skip or fail on their own if it is still refused'

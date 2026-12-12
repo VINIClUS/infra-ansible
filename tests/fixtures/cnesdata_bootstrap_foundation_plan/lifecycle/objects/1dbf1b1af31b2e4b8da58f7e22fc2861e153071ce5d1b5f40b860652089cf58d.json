@@ -1,8 +1,0 @@
-{
-  "status": "blocked",
-  "operations": [],
-  "proposals": [],
-  "blocked_reasons": [
-    "checkpoint_history_invalid"
-  ]
-}

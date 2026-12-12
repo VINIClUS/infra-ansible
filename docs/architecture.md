@@ -7,8 +7,7 @@ inventory, secret values, Packer template builds, or domain bootstrap logic.
 
 - `packer-proxmox-templates` builds and validates immutable Proxmox templates.
 - `infra-ansible` keeps the Ansible that is specific to this estate: the
-  controller, Semaphore and deployer roles, edge routes, `samba_ad`, the
-  cnesdata delivery, the host half of the personal platform, and
+  controller, Semaphore and deployer roles, edge routes, `samba_ad`, and
   `bootstrap_bridge`. It validates, clones, configures, and orchestrates
   infrastructure from the Packer templates.
 - `infra-ansible-core` (collection `viniclus.infra_core`) owns the generic
@@ -16,6 +15,8 @@ inventory, secret values, Packer template builds, or domain bootstrap logic.
 - `ProxmoxMCP` owns the Proxmox MCP roles (`infra/ansible`).
 - `agent-context-infra` owns the agent-context roles (`ansible/`).
 - The private `esusdata-infra` owns the esusdata deploy.
+- `VINIClUS/cnesdata-delivery` owns the CnesData delivery (gate, reusable
+  workflows, trust roots and the VPS host roles).
 - The private `personal-ansible` owns the Executor and Tailscale roles.
 - `infra-ansible-inventory` stores private inventory, environment metadata,
   encrypted or runtime secret references, and the shared municipal topology.
