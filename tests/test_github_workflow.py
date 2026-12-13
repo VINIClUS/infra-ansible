@@ -123,7 +123,6 @@ def test_validation_runs_the_complete_static_and_container_suite():
 
     for command in (
         "python -m pytest -q",
-        "python3 formal/cnesdata_delivery/check.py",
         "pwsh -NoProfile -File tests/Validate-InfraAnsibleScaffold.ps1",
         "pwsh -NoProfile -File tests/Validate-AnsibleContainer.ps1",
         "ansible-inventory -i inventories/example/hosts.yml --list",
@@ -206,7 +205,7 @@ def test_deploy_fails_fast_unless_the_inventory_sha_is_exact():
         assert "inputs." not in step.get("run", "")
 
 
-def test_userns_permission_preparation_is_only_in_hosted_validation_before_native_tools():
+def test_userns_permission_preparation_is_only_in_hosted_validation_before_the_tests():
     workflow = load_workflow()
     validate = workflow["jobs"]["validate"]
     assert validate["runs-on"] == "ubuntu-latest"
@@ -214,8 +213,8 @@ def test_userns_permission_preparation_is_only_in_hosted_validation_before_nativ
     permission = [(index, command) for index, command in commands if "prepare-hosted-userns.sh" in command]
     assert len(permission) == 1
     assert permission[0][1] == "bash tools/ci/prepare-hosted-userns.sh"
-    native = [index for index, command in commands if "python -m tools.ci.native_bootstrap" in command]
-    assert len(native) == 1 and permission[0][0] < native[0]
+    tests = [index for index, command in commands if "python -m pytest -q" in command]
+    assert tests and permission[0][0] < min(tests)
     assert all("prepare-hosted-userns.sh" not in step.get("run", "")
                for name, job in workflow["jobs"].items() if name != "validate"
                for step in job["steps"])
@@ -341,7 +340,6 @@ def test_pytest_roda_com_xdist_loadgroup_e_plugin():
     assert '--ci-report-dir "${RUNNER_TEMP}/ci-report"' in command
     assert "--ci-quarantine exclude" in command
     assert '--junitxml "${RUNNER_TEMP}/ci-report/junit.xml"' in command
-    assert _pytest_step(validate)["env"]["CNESDATA_NATIVE_CONTEXT"] == "public-ci"
 
 
 def test_quarentena_roda_em_passo_que_nao_bloqueia():

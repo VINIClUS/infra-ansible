@@ -27,6 +27,8 @@ Este repositorio contem codigo Ansible generico para operar a infraestrutura:
   `agent-context-infra/ansible` e o servico e o deploy do esusdata no privado
   `esusdata-infra`. Aqui ficam so as pecas compartilhadas que eles usam (o
   runner generico, a rota do edge e a criacao do LXC do esusdata).
+- O delivery do CnesData (gate, reusables, raizes de confianca e papeis do host
+  no VPS) vive em `VINIClUS/cnesdata-delivery`, nao aqui.
 
 ## Perfis de runtime, segredos e estado
 
@@ -78,10 +80,6 @@ no `infra-ansible-core` ou escolha a versão na Galaxy e mude só o `version` no
 O [contrato Samba AD DC S0](docs/samba-ad-contract.md) define dados inertes,
 validação local e execução manual futura, separados do deploy automático.
 Não há provisionamento de floresta nesta etapa.
-
-Os [testes nativos de bootstrap](docs/ci-native-bootstrap.md) usam contexto
-publico explicito na CI e exigem um gate separado e estrito no consumidor
-privado antes de promover uma revisao publica.
 
 Sempre que criar ou alterar Ansible:
 
