@@ -15,8 +15,6 @@ inventory, secret values, Packer template builds, or domain bootstrap logic.
 - `ProxmoxMCP` owns the Proxmox MCP roles (`infra/ansible`).
 - `agent-context-infra` owns the agent-context roles (`ansible/`).
 - The private `esusdata-infra` owns the esusdata deploy.
-- `VINIClUS/cnesdata-delivery` owns the CnesData delivery (gate, reusable
-  workflows, trust roots and the VPS host roles).
 - The private `personal-ansible` owns the Executor and Tailscale roles.
 - `infra-ansible-inventory` stores private inventory, environment metadata,
   encrypted or runtime secret references, and the shared municipal topology.

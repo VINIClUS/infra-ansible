@@ -4,6 +4,8 @@
     that:
       - deploy_runner_ssh_access_node | length > 0
       - deploy_runner_ssh_access_vmid | int >= 100
+      - deploy_runner_ssh_access_key_path | length > 0
+      - deploy_runner_ssh_access_key_comment | length > 0
 
 - name: Replace the SSH host keys baked into the clone template
   ansible.builtin.command:

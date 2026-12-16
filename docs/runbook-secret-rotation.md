@@ -167,7 +167,7 @@ tokens — do not confuse them:
 
 - **`group_vars/proxmox_provisioners/vault.yml`** — used by
   `viniclus.infra_core.proxmox_lxc_guest` to create the ansible-controller and
-  deploy-runner LXCs. Rotate by creating a new API token on the Proxmox
+  esusdata LXCs. Rotate by creating a new API token on the Proxmox
   node for the same user/role, updating the vault, and revoking the old
   token in the Proxmox UI (Datacenter → Permissions → API Tokens) once a
   provisioning run succeeds with the new one.

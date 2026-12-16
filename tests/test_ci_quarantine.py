@@ -28,7 +28,6 @@ def test_instavel():
 ENTRY = {"reason": "instavel", "issue": "#1"}
 
 PROTECTED = [
-    "tests/test_cnesdata_delivery_manual_boundary.py",
     "tests/test_github_workflow_extra.py",
     "tests/production_x.py",
     "tests/production/test_p.py",
@@ -61,7 +60,6 @@ def test_lista_de_negacao_da_quarentena_e_fixa():
     from tools.ci.ci_selection import QUARANTINE_DENY
 
     assert QUARANTINE_DENY == (
-        "tests/test_cnesdata_delivery_manual_boundary.py",
         "tests/test_github_workflow*.py",
         "tests/production*",
         "tests/production/*",
@@ -116,7 +114,7 @@ def test_quarentena_em_arquivo_protegido_e_recusada(tmp_path, path):
 
 
 def test_quarentena_em_arquivo_protegido_e_recusada_sob_xdist(tmp_path):
-    path = "tests/test_cnesdata_delivery_manual_boundary.py"
+    path = "tests/test_github_workflow_extra.py"
     nodeid = f"{path}::test_instavel"
     registry = _registry(tmp_path, nodeid)
     result = _run(
