@@ -1,14 +1,15 @@
 # deploy_runner_ssh_access
 
-Installs the operator's SSH admin key onto a freshly cloned deploy-runner LXC.
-Template `9400` ships with no baked-in SSH key, and Proxmox's `ssh-public-keys`
-LXC parameter is create-time-only (its `/config` PUT endpoint rejects it after
-the clone), so `bootstrap-deploy-runner.yml` has nothing to authenticate with
-until this role runs.
+Installs the operator's SSH admin key onto a freshly cloned LXC (today the
+esusdata LXC, through `playbooks/provision-esusdata-lxc.yml`). Template `9400`
+ships with no baked-in SSH key, and Proxmox's `ssh-public-keys` LXC parameter
+is create-time-only (its `/config` PUT endpoint rejects it after the clone), so
+the guest has nothing to authenticate with until this role runs.
 
 Generates (idempotently, via `creates`) a dedicated ed25519 keypair at
-`deploy_runner_ssh_access_key_path` shared by both `runner-cnes-dev` and
-`runner-cnes-prod`, then appends the public half to the target VMID's
+`deploy_runner_ssh_access_key_path` with comment
+`deploy_runner_ssh_access_key_comment` (both required, set by the consumer's
+inventory), then appends the public half to the target VMID's
 `/root/.ssh/authorized_keys` from inside the container by SSHing into the
 Proxmox node itself and running `pct exec` (idempotent — skips if the key line
 is already present).
@@ -27,7 +28,7 @@ created and started the target (a separate invocation, since
 `proxmox_lxc_guest` asserts it is the only tag in the run):
 
 ```bash
-ansible-playbook playbooks/provision-deploy-runner.yml \
+ansible-playbook playbooks/provision-esusdata-lxc.yml \
   --limit <exact-bootstrap-host> \
   --tags deploy_runner_ssh_access
 ```

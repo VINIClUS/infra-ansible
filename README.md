@@ -27,8 +27,6 @@ Este repositorio contem codigo Ansible generico para operar a infraestrutura:
   `agent-context-infra/ansible` e o servico e o deploy do esusdata no privado
   `esusdata-infra`. Aqui ficam so as pecas compartilhadas que eles usam (o
   runner generico, a rota do edge e a criacao do LXC do esusdata).
-- O delivery do CnesData (gate, reusables, raizes de confianca e papeis do host
-  no VPS) vive em `VINIClUS/cnesdata-delivery`, nao aqui.
 
 ## Perfis de runtime, segredos e estado
 

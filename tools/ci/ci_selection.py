@@ -7,7 +7,6 @@ import pytest
 
 BROAD_SCOPES = {"class", "module", "package", "session"}
 QUARANTINE_DENY = (
-    "tests/test_cnesdata_delivery_manual_boundary.py",
     "tests/test_github_workflow*.py",
     "tests/production*",
     "tests/production/*",
